@@ -48,7 +48,7 @@
 - Click a lab or vital value to graph all values of the same item. Periods of 3 months to All, or a custom range; the default ends at the last value. Reference range shown as dotted red lines; unit conversion (kg/lb, cm/in, °C/°F); blood pressure as two series.
 
 ## Functional status
-- The **Function** tab lists performance scales and other functional findings and graphs the scores over time. A summary also appears on the Cover Sheet.
+- The **Function** tab lists performance scales and other functional findings and graphs the scores over time. The latest score of each scale also appears on the Cover Sheet.
 - Scales: ECOG (0-5, lower is better), Karnofsky (0-100%), Lansky play-performance (0-100%, for children 0-16) and the Palliative Performance Scale. Each score shows its standard description.
 - Recognized by LOINC (ECOG 89247-1, Karnofsky 89243-0), the NCI code for Lansky (C38144), the LOINC ECOG answer codes, or the scale name (ECOG, Zubrod, KPS, Lansky, PPS). Scores outside a scale's range (ECOG 7, Karnofsky 77) are not read as scores.
 - Stored as an Observation with a numeric `valueQuantity` (unit `{score}`); the original wording is kept in a note when it differs. Source forms read: FHIR integer / quantity / coded / text values, C-CDA Functional Status sections (and scale scores found in any other section), and printed text such as "ECOG: 1" or "Karnofsky 70%" in a Functional Status or Vital Signs section or at the start of a line.
@@ -74,3 +74,6 @@ The importer was run against 401 vendor-generated C-CDA R2.1 files (`jddamore/cc
 - A result whose value is narrative only (empty `ED`) keeps that text as its value; negated code-less "results not available" placeholders are dropped.
 - Medications and immunizations wrapped in organizers or acts are found; free-text medications are kept.
 The eHealth Exchange sample files (`CCDA_CCD_b1_*`) could not be fetched from the build workspace and are not covered.
+
+## Cover Sheet layout
+The Cover Sheet follows the CPRS arrangement: a top row of four panels (Active Problems, Allergies / Adverse Reactions, Recent Immunizations, Postings), then Active Medications, a middle panel and a reserved slot, then Recent Lab Results, Vitals and Appointments/Visits/Admissions, in three equal-height rows. CPRS shows Clinical Reminders in the middle slot of row two and Women's Health in the third; here Functional Status takes the first and the second is left blank for a future panel. Each panel has column headings and scrolls inside its frame. The list of imported files is under Reports, as "Data Sources (imported files)".
