@@ -74,6 +74,8 @@ table.lv { border-collapse: collapse; width: 100%; font: 11px var(--ui); }
 table.lv th { position: sticky; top: 0; background: var(--face); text-align: left; font-weight: normal; padding: 2px 5px; border: 1px solid; border-color: var(--hilite) var(--shadow) var(--shadow) var(--hilite); white-space: nowrap; cursor: default; z-index: 1; }
 table.lv th.sortable { cursor: pointer; }
 table.lv td { padding: 1px 5px; white-space: nowrap; vertical-align: top; }
+table.lv td.gs { border-top: 1px solid var(--shadow); }
+table.lv td.ss { border-top: 3px solid var(--shadow); }
 table.lv td.wrap { white-space: normal; min-width: 180px; }
 table.lv tr.row { cursor: default; }
 table.lv tr.row:hover td { background: #eef3ff; }
@@ -851,7 +853,7 @@ function addUnstructured(text, file, loc, patientKey, report, opt) {
   if (d) { if (/T/.test(d)) r.date = d; else r.context = { period: { start: d } }; }
   return addResource(r, file, loc, patientKey, report);
 }
-function makeDoc({ title, date, author, custodian, body, loincCode, loincDisplay, kind }) {
+function makeDoc({ title, date, author, authorInfo, custodian, body, loincCode, loincDisplay, kind }) {
   const r = {
     resourceType: 'DocumentReference', status: 'current',
     type: loincCode ? { coding: [{ system: LOINC, code: loincCode, display: loincDisplay }], text: title } : { text: title },
@@ -860,7 +862,7 @@ function makeDoc({ title, date, author, custodian, body, loincCode, loincDisplay
     content: [{ attachment: { contentType: 'text/plain; charset=utf-8', data: utf8ToB64(body || ''), title } }],
   };
   if (date) { if (/T/.test(date)) r.date = date; else r.context = { period: { start: date } }; }
-  if (author) r.author = [{ display: author }];
+  if (author) r.author = [(authorInfo && authorInfo.name && provRef(r, authorInfo)) || { display: author }];
   if (custodian) r.custodian = { display: custodian };
   return r;
 }
@@ -1174,6 +1176,7 @@ function importCDA(text, file, report) {
   const tsHigh = el => { const h = el && kid(el, 'high'); return h && at(h, 'value') ? tsToFhir(at(h, 'value')) : null; };
   const xtype = el => el ? (el.getAttributeNS(XSI, 'type') || el.getAttribute('xsi:type') || '').replace(/^.*:/, '') : '';
   const personName = n => n ? [txt(kid(n, 'prefix')), ...kids(n, 'given').filter(g => at(g, 'qualifier') !== 'CL').map(txt), txt(kid(n, 'family')), txt(kid(n, 'suffix'))].filter(Boolean).join(' ') || txt(n) : '';
+  const authorOf = el => { const aa = path(el, 'author', 'assignedAuthor'); const name = aa && personName(path(aa, 'assignedPerson', 'name')); return name ? { name, specialty: at(kid(aa, 'code'), 'displayName') || '', org: txt(path(aa, 'representedOrganization', 'name')) || '' } : null; };      // author with specialty (author code) and institution
   const hasTpl = (el, roots) => kids(el, 'templateId').some(t => roots.includes(at(t, 'root')));
   const statusOf = el => at(kid(el, 'statusCode'), 'code').toLowerCase();
   const skipped = { nullified: 0, negatedMed: 0, planned: 0, none: 0 };
@@ -1348,6 +1351,7 @@ function importCDA(text, file, report) {
           if (!cs) cs = ab ? 'resolved' : actFlag === 'completed' ? 'resolved' : (actFlag === 'aborted' || actFlag === 'cancelled') ? 'inactive' : 'active';
           if (at(o, 'negationInd') === 'true') { r.verificationStatus = { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status', code: 'refuted' }] }; cs = 'inactive'; }
           r.clinicalStatus = { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-clinical', code: cs }] };
+          { const au = authorOf(o) || authorOf(el); if (au) r.asserter = provRef(r, au); }                       // the provider who documented / endorsed the problem
           add(r, i);
         });
         return;
@@ -1380,13 +1384,14 @@ function importCDA(text, file, report) {
           : { resourceType: 'MedicationStatement', status, medicationCodeableConcept: cc, effectivePeriod: start || end ? { start: start || undefined, end: end || undefined } : undefined };
         if (sig) { if (r.resourceType === 'MedicationRequest') r.dosageInstruction = [{ text: sig }]; else r.dosage = [{ text: sig }]; }
         if (r.resourceType === 'MedicationRequest') {                                                        // prescriber, and the supply act's quantity, refills and dispensing pharmacist
-          const prescriber = personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')); if (prescriber) r.requester = { display: prescriber };
+          const au = authorOf(el); if (au) r.requester = provRef(r, au);
           const sup = all(el, 'supply').find(x => x !== el);
           if (sup) {
             const dr = {}; const qn = kid(sup, 'quantity'); if (qn && at(qn, 'value')) dr.quantity = { value: +at(qn, 'value'), unit: unitOf(qn) || undefined };
             const rep = kid(sup, 'repeatNumber'); const rv = rep && (at(rep, 'value') || at(rep, 'low')); if (rv && /^\d+$/.test(rv)) dr.numberOfRepeatsAllowed = Math.max(0, +rv - (mood === 'INT' || mood === 'RQO' ? 1 : 0));
-            const ph = personName(path(sup, 'performer', 'assignedEntity', 'assignedPerson', 'name')) || personName(path(sup, 'author', 'assignedAuthor', 'assignedPerson', 'name'));
-            if (ph) dr.performer = { display: ph }; if (Object.keys(dr).length) r.dispenseRequest = dr;
+            const pe = path(sup, 'performer', 'assignedEntity'); const phn = pe && personName(path(pe, 'assignedPerson', 'name'));
+            const ph = phn ? { name: phn, specialty: at(kid(pe, 'code'), 'displayName') || '', org: txt(path(pe, 'representedOrganization', 'name')) || '' } : authorOf(sup);
+            if (ph) dr.performer = provRef(r, ph); if (Object.keys(dr).length) r.dispenseRequest = dr;
           }
         }
         add(r, i); return;
@@ -1463,7 +1468,7 @@ function importCDA(text, file, report) {
       if (type === 'notes' || hasTpl(el, [T.NOTE_ACT])) {
         const nc = code(kid(el, 'code')) || {};
         let body = tx(kid(el, 'text')); if (!body && entries.length === 1) body = narrative(sec);
-        const r = makeDoc({ title: nc.text || stitle, date: ts(kid(el, 'effectiveTime')), author: personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')), custodian, body });
+        const r = makeDoc({ title: nc.text || stitle, date: ts(kid(el, 'effectiveTime')), author: personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')), authorInfo: authorOf(el), custodian, body });
         add(r, i); return;
       }
     };
@@ -1482,7 +1487,7 @@ function importCDA(text, file, report) {
   if (isNoteDoc) {
     const kind = docKind({ resourceType: 'DocumentReference', type: docCode, description: docTitle });
     const body = [docTitle.toUpperCase(), 'Date: ' + (docDate || 'unknown') + (author ? '    Author: ' + author : '') + (custodian ? '    Facility: ' + custodian : ''), ''].concat(noteParts.join('\n\n')).join('\n');
-    const r = makeDoc({ title: docTitle, date: docDate, author, custodian, body, loincCode: docLoinc, loincDisplay: docCode.text });
+    const r = makeDoc({ title: docTitle, date: docDate, author, authorInfo: authorOf(root), custodian, body, loincCode: docLoinc, loincDisplay: docCode.text });
     if (kind === 'unstructured') return;
     addResource(r, file, { locator: 'ClinicalDocument (whole document narrative)' }, pKey, report);
   }
@@ -2481,6 +2486,224 @@ function ingestClaude(results, ctx) {
 
 /* ================= describe / export ================= */
 const v = qText;
+/* ---------------- code systems ---------------- */
+const CODE_SYSTEM_LABELS = [            // [pattern on the system URI / OID / short name, label, display rank]: ICD-10-CM first, other ICD next, then SNOMED CT, then the rest
+  [/icd-?10-?cm|icd10cm|cms\.gov.*icd-?10|113883\.6\.90\b|^i10c$/i, 'ICD-10-CM', 0], [/icd-?10-?pcs|113883\.6\.4\b/i, 'ICD-10-PCS', 3], [/icd-?10-?ca/i, 'ICD-10-CA', 1], [/icd-?10|icd10|113883\.6\.3\b|^i10$/i, 'ICD-10', 1],
+  [/icd-?9|icd9|113883\.6\.103\b|^i9c?$/i, 'ICD-9-CM', 1], [/113883\.6\.(2|42)\b/, 'ICD-9', 1], [/snomed|snomedct|\bsct\b|113883\.6\.96\b/i, 'SNOMED CT', 2], [/loinc|113883\.6\.1\b/i, 'LOINC', 3], [/\bcpt\b|ama-assn|113883\.6\.12\b/i, 'CPT', 3],
+  [/rxnorm|113883\.6\.88\b/i, 'RxNorm', 3], [/hcpcs|113883\.6\.285\b/i, 'HCPCS', 3], [/\bcvx\b|113883\.12\.292\b/i, 'CVX', 3], [/ncithesaurus|nci\.nih|113883\.3\.26\.1\.1\b/i, 'NCI Thesaurus', 3], [/\bndc\b/i, 'NDC', 3],
+];
+function codeSystemLabel(system) {
+  const s = String(system || '').trim(); if (!s) return { label: 'Unspecified', rank: 4 };
+  for (const [re, label, rank] of CODE_SYSTEM_LABELS) if (re.test(s)) return { label, rank };
+  return { label: s.replace(/^urn:oid:/, 'OID ').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '').split('/').pop() || 'Other', rank: 5 };
+}
+/** Every coding of a CodeableConcept as {system, label, code, display}, ICD-10-CM first, then other ICD, then SNOMED CT, then the rest (source order kept within a group). */
+function codesOf(cc) {
+  return ((cc && cc.coding) || []).filter(c => c && c.code).map((c, i) => { const l = codeSystemLabel(c.system); return { system: c.system, label: l.label, code: c.code, display: c.display || '', rank: l.rank, i }; })
+    .sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ i, rank, ...rest }) => rest);
+}
+
+/* ---------------- providers: degree, specialty, institution ----------------
+   A person (signer, orderer, endorser) is shown as "Name, MD - Specialty - Institution" when the source gives those parts. They come from a FHIR Practitioner /
+   PractitionerRole (contained or in the bundle), a C-CDA author (name suffix, author code, representedOrganization), or a degree written after the name in text. */
+const DEGREES = ['MD', 'DO', 'MBBS', 'DPM', 'DDS', 'DMD', 'OD', 'DC', 'NP', 'FNP', 'FNP-C', 'FNP-BC', 'ANP', 'ANP-BC', 'ACNP', 'AGNP', 'PNP', 'CNP', 'APRN', 'DNP', 'PA', 'PA-C', 'RN', 'BSN', 'MSN', 'PharmD', 'RPh', 'PhD', 'PsyD', 'LCSW', 'LMFT', 'LPC', 'CRNA', 'CNM', 'CNS', 'DPT', 'OTR', 'RD', 'RDN', 'DVM', 'MPH', 'MS', 'MBA'];
+const DEGREE_MAP = new Map(DEGREES.map(d => [d.toUpperCase(), d]));
+const asDegree = t => DEGREE_MAP.get(String(t || '').replace(/[.\s]/g, '').toUpperCase()) || null;
+/** "Amy Chen, MD", "CHEN,AMY M.D.", "Amy Chen MD PhD" -> { name: 'Amy Chen', degrees: ['MD'] }; a title such as "Dr." is left in the name. */
+function splitDegrees(str) {
+  let s = String(str || '').trim(); const out = [];
+  for (;;) { const m = s.match(/^(.*?\S)[,\s]+([A-Za-z][A-Za-z.\-]*)\s*$/); if (!m) break; const d = asDegree(m[2]); if (!d || !m[1].replace(/[,\s]/g, '')) break; out.unshift(d); s = m[1].replace(/[,\s]+$/, ''); }
+  const m2 = s.match(/^(.*?\S)[,\s]+((?:[A-Za-z]\.){2,})\s*$/); if (m2 && asDegree(m2[2])) { out.unshift(asDegree(m2[2])); s = m2[1].replace(/[,\s]+$/, ''); }      // "Amy Chen, M.D."
+  const pm = s.match(/^([A-Za-z\-]+)\s+(\S.*\s\S.*|\S.*,.*)$/);                            // a degree written before the name ("MD David Greenberg"): upper case only, and not the ambiguous MS / DC / OD / RD
+  if (pm && /^(MD|DO|NP|FNP|APRN|DNP|PA-C|RN|PhD|PharmD|CRNA)$/.test(pm[1])) { out.unshift(asDegree(pm[1])); s = pm[2]; }
+  return { name: s, degrees: out };
+}
+const nameWithDegrees = (name, degrees) => degrees && degrees.length ? name + (/,/.test(name) ? ' ' : ', ') + degrees.join(', ') : name;
+let PROV_IDX = null, PROV_N = -1;
+function provIdx() {                                                       // Practitioner / PractitionerRole / Organization resources by id, and roles by practitioner
+  if (PROV_IDX && PROV_N === state.resources.length) return PROV_IDX; PROV_N = state.resources.length; PROV_IDX = { byId: new Map(), roles: new Map() };
+  for (const x of state.resources) if (x.id && ['Practitioner', 'PractitionerRole', 'Organization'].includes(x.resourceType)) PROV_IDX.byId.set(x.id, x);
+  for (const x of PROV_IDX.byId.values()) if (x.resourceType === 'PractitionerRole' && x.practitioner && x.practitioner.reference) { const k = String(x.practitioner.reference).split(/[/:]/).pop(); (PROV_IDX.roles.get(k) || PROV_IDX.roles.set(k, []).get(k)).push(x); }
+  return PROV_IDX;
+}
+function resolveProv(host, reference) {
+  if (!reference) return null; if (reference[0] === '#') return ((host && host.contained) || []).find(c => '#' + c.id === reference) || null;
+  return provIdx().byId.get(String(reference).split(/[/:]/).pop()) || null;
+}
+/** Details of the person a Reference points to: { name, degree, specialty, org } (degree is a comma-joined string), or null when there is no reference. */
+function readProvider(host, ref, orgFallback) {
+  if (!ref || (!ref.display && !ref.reference)) return null;
+  let prac = null, role = null; const tgt = resolveProv(host, ref.reference);
+  if (tgt && tgt.resourceType === 'PractitionerRole') { role = tgt; prac = resolveProv(host, (tgt.practitioner || {}).reference); } else if (tgt && tgt.resourceType === 'Practitioner') prac = tgt;
+  if (prac && !role) role = (provIdx().roles.get(prac.id) || [])[0] || null;
+  const sp = splitDegrees(ref.display || (prac && humanName(prac.name)) || ''); const degrees = sp.degrees.slice();
+  const add = t => { const d = asDegree(t); if (d && !degrees.includes(d)) degrees.push(d); };
+  if (prac) { orderedNames(prac.name).forEach(n => (n.suffix || []).forEach(add)); (prac.qualification || []).forEach(q => { add(codeText(q.code)); ((q.code || {}).coding || []).forEach(c => { add(c.code); add(c.display); }); }); }
+  const specialty = role && (role.specialty || []).map(codeText).filter(Boolean)[0] || '';
+  let org = role && role.organization ? (role.organization.display || nameOfRes(resolveProv(host, role.organization.reference) || {})) : '';
+  return { name: sp.name, degree: degrees.join(', '), specialty, org: org || orgFallback || '' };
+}
+const providerName = p => p ? nameWithDegrees(p.name, p.degree ? p.degree.split(', ') : []) : '';
+/** "Amy Chen, MD - Cardiology - Mayo Clinic": only the parts that are known. */
+const providerText = p => p ? [providerName(p), p.specialty, p.org].filter(Boolean).join(' - ') : '';
+/** Attach a person to a resource as a Reference with display text "Name, MD" and, when a specialty or institution is known, a contained Practitioner + PractitionerRole. */
+function provRef(host, info) {
+  const sp = splitDegrees(info.name || ''); const degrees = sp.degrees.slice(); (info.degree ? String(info.degree).split(/,\s*/) : []).forEach(t => { const d = asDegree(t); if (d && !degrees.includes(d)) degrees.push(d); });
+  if (!sp.name) return null; const ref = { display: nameWithDegrees(sp.name, degrees) };
+  if (info.specialty || info.org || degrees.length) {
+    const n = (host.contained || []).filter(c => c.resourceType === 'Practitioner').length + 1; const pid = 'prov' + n; host.contained = host.contained || [];
+    host.contained.push({ resourceType: 'Practitioner', id: pid, name: [{ text: sp.name, suffix: degrees.length ? degrees : undefined }], qualification: degrees.length ? degrees.map(d => ({ code: { text: d } })) : undefined });
+    if (info.specialty || info.org) { host.contained.push({ resourceType: 'PractitionerRole', id: pid + 'r', practitioner: { reference: '#' + pid }, organization: info.org ? { display: info.org } : undefined, specialty: info.specialty ? [{ text: info.specialty }] : undefined }); ref.reference = '#' + pid + 'r'; }
+    else ref.reference = '#' + pid;
+  }
+  return ref;
+}
+const sourceSystems = r => [...new Set(sources(r).map(s => s.system).filter(Boolean))].join('; ');      // the institution(s) a record was imported from
+
+/* ---------------- unified problems ----------------
+   Problems from different sources are often the same condition written differently. For sorting, every problem gets a "unified problem": problems are put in one group when
+   they share a code (same system and code, whatever the spelling of the system), share an ICD category (the first three characters of an ICD-10 / ICD-9 disease code, so
+   E11.9 and E11.65 are together; symptom, injury, status and external-cause chapters are compared exactly), or use the same words in any order. Nothing is merged or removed:
+   the problem list keeps every record and shows the group beside each one, so the reader decides whether they are the same or distinct. */
+const PROB_STOP = new Set(['OF', 'THE', 'AND', 'WITH', 'WITHOUT', 'DUE', 'TO', 'IN', 'A', 'AN', 'UNSPECIFIED', 'NOS', 'UNSPEC']);
+const probWords = name => [...new Set(NN(String(name || '').replace(/\([^)]*\)/g, ' ')).split(' ').filter(t => t && !PROB_STOP.has(t)))].sort().join(' ');
+function problemKeys(d) {
+  const keys = [];
+  for (const c of d.codes || []) {
+    const code = String(c.code).toUpperCase().replace(/[.\s]/g, ''); keys.push('c:' + c.label + ':' + code);
+    if ((c.label === 'ICD-10-CM' || c.label === 'ICD-10') && /^[A-N]\d\d/.test(code)) keys.push('cat:ICD10:' + code.slice(0, 3));
+    else if ((c.label === 'ICD-9-CM' || c.label === 'ICD-9') && /^\d{3}/.test(code)) keys.push('cat:ICD9:' + code.slice(0, 3));
+  }
+  const w = probWords(d.name); if (w) keys.push('t:' + w);
+  return keys;
+}
+/* ---------------- body systems ----------------
+   Systems follow the ICD-10 chapters, with neoplasms under "Oncology" and the external-cause chapter joined to injury. Z codes (and the ICD-9 V codes) sit under the system they relate to;
+   a Z code with no related system (general exams, social factors) is Unclassified. A problem with no ICD code is placed from its name only when the name clearly points to one system. */
+const BODY_SYSTEMS = [['infectious', 'Infectious and parasitic diseases'], ['oncology', 'Oncology (neoplasms)'], ['blood', 'Blood and immune system'], ['endocrine', 'Endocrine, nutritional and metabolic'], ['mental', 'Mental, behavioral and neurodevelopmental'],
+  ['nervous', 'Nervous system'], ['eye', 'Eye and adnexa'], ['ear', 'Ear and mastoid'], ['circulatory', 'Circulatory system'], ['respiratory', 'Respiratory system'], ['digestive', 'Digestive system'], ['skin', 'Skin and subcutaneous tissue'],
+  ['musculoskeletal', 'Musculoskeletal and connective tissue'], ['genitourinary', 'Genitourinary system'], ['pregnancy', 'Pregnancy, childbirth and the puerperium'], ['perinatal', 'Perinatal conditions'], ['congenital', 'Congenital anomalies'],
+  ['symptoms', 'Symptoms, signs and abnormal findings'], ['injury', 'Injury, poisoning and external causes'], ['unclassified', 'Unclassified']];
+const SYS_LABEL = new Map(BODY_SYSTEMS), SYS_ORDER = new Map(BODY_SYSTEMS.map(([k], i) => [k, i]));
+const Z_SYSTEMS = [                                                    // [prefix of a Z code without the dot, system]; the longest matching prefix wins
+  ['Z85', 'oncology'], ['Z86.0', 'oncology'], ['Z12', 'oncology'], ['Z08', 'oncology'], ['Z15.0', 'oncology'], ['Z17', 'oncology'], ['Z19', 'oncology'], ['Z80', 'oncology'], ['Z51.0', 'oncology'], ['Z51.1', 'oncology'], ['Z92.2', 'oncology'], ['Z92.3', 'oncology'], ['Z90.1', 'oncology'], ['Z40.0', 'oncology'],
+  ['Z20', 'infectious'], ['Z21', 'infectious'], ['Z22', 'infectious'], ['Z23', 'infectious'], ['Z24', 'infectious'], ['Z25', 'infectious'], ['Z28', 'infectious'], ['Z11', 'infectious'], ['Z16', 'infectious'], ['Z86.1', 'infectious'],
+  ['Z86.2', 'blood'], ['Z88', 'blood'], ['Z91.0', 'blood'], ['Z79.6', 'blood'], ['Z94.8', 'blood'], ['Z83.2', 'blood'],
+  ['Z79.4', 'endocrine'], ['Z79.84', 'endocrine'], ['Z79.85', 'endocrine'], ['Z68', 'endocrine'], ['Z71.3', 'endocrine'], ['Z72.4', 'endocrine'], ['Z13.1', 'endocrine'], ['Z13.2', 'endocrine'], ['Z83.3', 'endocrine'], ['Z86.3', 'endocrine'], ['Z98.84', 'endocrine'],
+  ['Z86.5', 'mental'], ['Z87.891', 'mental'], ['Z72.0', 'mental'], ['Z72.1', 'mental'], ['Z71.4', 'mental'], ['Z71.5', 'mental'], ['Z71.6', 'mental'], ['Z13.3', 'mental'], ['Z91.5', 'mental'], ['Z81', 'mental'],
+  ['Z86.6', 'nervous'], ['Z82.0', 'nervous'],
+  ['Z96.1', 'eye'], ['Z97.3', 'eye'], ['Z46.0', 'eye'], ['Z01.0', 'eye'], ['Z83.5', 'eye'],
+  ['Z96.2', 'ear'], ['Z97.4', 'ear'], ['Z01.1', 'ear'],
+  ['Z95', 'circulatory'], ['Z86.7', 'circulatory'], ['Z79.01', 'circulatory'], ['Z79.02', 'circulatory'], ['Z79.82', 'circulatory'], ['Z82.4', 'circulatory'], ['Z13.6', 'circulatory'], ['Z45.0', 'circulatory'], ['Z98.6', 'circulatory'], ['Z94.1', 'circulatory'],
+  ['Z87.0', 'respiratory'], ['Z99.81', 'respiratory'], ['Z99.1', 'respiratory'], ['Z93.0', 'respiratory'], ['Z82.5', 'respiratory'], ['Z94.2', 'respiratory'],
+  ['Z87.1', 'digestive'], ['Z93.1', 'digestive'], ['Z93.2', 'digestive'], ['Z93.3', 'digestive'], ['Z93.4', 'digestive'], ['Z90.3', 'digestive'], ['Z90.4', 'digestive'], ['Z94.4', 'digestive'], ['Z94.82', 'digestive'], ['Z83.7', 'digestive'],
+  ['Z87.2', 'skin'],
+  ['Z87.3', 'musculoskeletal'], ['Z89', 'musculoskeletal'], ['Z96.6', 'musculoskeletal'], ['Z98.1', 'musculoskeletal'], ['Z47', 'musculoskeletal'],
+  ['Z87.4', 'genitourinary'], ['Z99.2', 'genitourinary'], ['Z94.0', 'genitourinary'], ['Z90.5', 'genitourinary'], ['Z90.6', 'genitourinary'], ['Z90.7', 'genitourinary'], ['Z93.5', 'genitourinary'], ['Z30', 'genitourinary'], ['Z31', 'genitourinary'], ['Z79.3', 'genitourinary'], ['Z01.4', 'genitourinary'],
+  ['Z32', 'pregnancy'], ['Z33', 'pregnancy'], ['Z34', 'pregnancy'], ['Z35', 'pregnancy'], ['Z36', 'pregnancy'], ['Z37', 'pregnancy'], ['Z39', 'pregnancy'], ['Z3A', 'pregnancy'], ['Z87.5', 'pregnancy'],
+  ['Z38', 'perinatal'], ['Z87.7', 'congenital'], ['Z82.7', 'congenital'], ['Z87.81', 'injury'], ['Z87.82', 'injury'],
+].map(([p, s]) => [p.replace('.', ''), s]).sort((a, b) => b[0].length - a[0].length);
+const V9_SYSTEMS = [['V10', 'oncology'], ['V08', 'infectious'], ['V1582', 'mental'], ['V5867', 'endocrine'], ['V5861', 'circulatory'], ['V450', 'circulatory'], ['V436', 'musculoskeletal']];
+/** Body system key for one ICD code (ICD-10-CM / ICD-10 or ICD-9-CM / ICD-9), or null when the code relates to no system. */
+function icdSystem(label, code) {
+  const c = String(code || '').toUpperCase().replace(/[.\s]/g, ''); if (!c) return null;
+  if (label === 'ICD-10-CM' || label === 'ICD-10') {
+    const L = c[0], n = parseInt(c.slice(1, 3), 10);
+    switch (L) {
+      case 'A': case 'B': return 'infectious'; case 'C': return 'oncology'; case 'D': return n <= 49 ? 'oncology' : 'blood'; case 'E': return 'endocrine'; case 'F': return 'mental'; case 'G': return 'nervous';
+      case 'H': return n <= 59 ? 'eye' : 'ear'; case 'I': return 'circulatory'; case 'J': return 'respiratory'; case 'K': return 'digestive'; case 'L': return 'skin'; case 'M': return 'musculoskeletal'; case 'N': return 'genitourinary';
+      case 'O': return 'pregnancy'; case 'P': return 'perinatal'; case 'Q': return 'congenital'; case 'R': return 'symptoms'; case 'S': case 'T': case 'V': case 'W': case 'X': case 'Y': return 'injury';
+      case 'U': return /^U(07|09)/.test(c) ? 'infectious' : null;
+      case 'Z': { const m = Z_SYSTEMS.find(([p]) => c.startsWith(p)); return m ? m[1] : null; }
+    } return null;
+  }
+  if (label === 'ICD-9-CM' || label === 'ICD-9') {
+    if (c[0] === 'E') return 'injury'; if (c[0] === 'V') { const m = V9_SYSTEMS.find(([p]) => c.startsWith(p)); return m ? m[1] : null; }
+    const n = parseInt(c.slice(0, 3), 10); if (!(n > 0)) return null;
+    return n <= 139 ? 'infectious' : n <= 239 ? 'oncology' : n === 279 ? 'blood' : n <= 278 ? 'endocrine' : n <= 289 ? 'blood' : n <= 319 ? 'mental' : n <= 359 ? 'nervous' : n <= 379 ? 'eye' : n <= 389 ? 'ear' : n <= 459 ? 'circulatory' : n <= 519 ? 'respiratory'
+      : n <= 579 ? 'digestive' : n <= 629 ? 'genitourinary' : n <= 679 ? 'pregnancy' : n <= 709 ? 'skin' : n <= 739 ? 'musculoskeletal' : n <= 759 ? 'congenital' : n <= 779 ? 'perinatal' : n <= 799 ? 'symptoms' : 'injury';
+  }
+  return null;
+}
+const NAME_SYSTEMS = [                                                 // high-precision words only; a name that points to two systems is not placed
+  ['infectious', /\b(hiv|aids|tubercul\w*|hepatitis [abc]|covid|sars-?cov|influenza|sepsis|septic|herpes|syphilis|chlamydia|gonorrh\w*|malaria|lyme|mrsa|candidiasis|c\.? ?diff\w*|clostridi\w+ difficile|infectious|mononucleosis|shingles|zoster)\b/i],
+  ['oncology', /\b(cancer|carcinoma|malignan\w*|neoplasm\w*|lymphoma|leuk[a]?emia|melanoma|sarcoma|tumou?r|metasta\w*|myeloma|adenoma)\b/i],
+  ['blood', /\b(an[a]?emia|thrombocytop\w*|neutrop\w*|hemophilia|sickle|immunodeficien\w*|coagulopathy|lymphopenia|leuk?openia|pancytopenia)\b/i],
+  ['endocrine', /\b(diabet\w*|prediabet\w*|thyroid\w*|hypothyroid\w*|hyperthyroid\w*|hyperlipid\w*|hypercholesterol\w*|dyslipid\w*|hypertriglycerid\w*|obes\w*|overweight|malnutrition|vitamin [bd]\d* deficiency|hyperkal\w*|hypokal\w*|hyponatr\w*|hypernatr\w*|dehydration|metabolic syndrome|hyperglyc\w*|hypoglyc\w*|cushing|addison|dm ?[12]|type [12] dm|t[12]dm|iddm|niddm|hld)\b/i],
+  ['mental', /\b(tobacco|smok(es|er|ers|ing)|alcohol (drinking|use|abuse|dependence)|depress\w*|anxiety|bipolar|schizophren\w*|ptsd|post-?traumatic stress|adhd|attention deficit|autis\w*|dementia|substance (use|abuse)|alcohol (use|abuse|dependence)|opioid use|tobacco use|nicotine dependence|panic|obsessive|eating disorder|anorexia nervosa|bulimia|psychosis)\b/i],
+  ['nervous', /\b(epilep\w*|seizure\w*|migraine\w*|parkinson\w*|alzheimer\w*|multiple sclerosis|neuralgia|restless legs|cerebral palsy|encephalopath\w*|meningitis|sleep apn[o]?ea|carpal tunnel)\b/i],
+  ['eye', /\b(glaucoma|cataract\w*|macular degeneration|conjunctivitis|myopia|astigmatism|presbyopia|blepharitis|uveitis|blindness)\b/i],
+  ['ear', /\b(otitis|hearing loss|tinnitus|cerumen|deafness|mastoiditis)\b/i],
+  ['circulatory', /\b(htn|chf|cad|afib|dvt|hypertension|hypertensive|heart failure|atrial fibrillation|myocardial infarction|coronary|angina|cardiomyopathy|arrhythmia|stroke|cerebrovascular|thrombosis|embol\w*|varicose|peripheral (arterial|vascular) disease|aneurysm|atherosclerosis|hypotension|deep vein|aortic stenosis|mitral)\b/i],
+  ['respiratory', /\b(airway disease|asthma|copd|chronic obstructive pulmonary|bronchitis|bronchiolitis|pneumonia|emphysema|sinusitis|rhinitis|pharyngitis|tonsillitis|laryngitis|croup|respiratory failure|pulmonary fibrosis|bronchiectasis|pleural effusion|pneumothorax|upper respiratory)\b/i],
+  ['digestive', /\b(gerd|gastroesophageal|gastritis|peptic ulcer|duodenal ulcer|gastric ulcer|crohn\w*|ulcerative colitis|colitis|irritable bowel|diverticul\w*|constipation|cholelithiasis|gallstone\w*|cholecystitis|pancreatitis|cirrhosis|fatty liver|nafld|hepatic steatosis|hernia|appendicitis|celiac|dyspepsia|gingivitis|gingival|periodont\w*|dental caries)\b/i],
+  ['skin', /\b(eczema|dermatitis|psoriasis|acne|urticaria|rosacea|cellulitis|pressure (ulcer|injury)|alopecia|pruritus)\b/i],
+  ['musculoskeletal', /\b(arthritis|osteoarthritis|rheumatoid|osteoporosis|gout|(low )?back pain|neck pain|fibromyalgia|scoliosis|tendin\w*|bursitis|lupus|sciatica|spinal stenosis|herniated disc|plantar fasciitis)\b/i],
+  ['genitourinary', /\b(kidney|renal|nephropath\w*|nephritis|nephrotic|ckd|urinary tract infection|uti|cystitis|incontinence|prostat\w*|bph|erectile|menopaus\w*|endometriosis|dysmenorrh[o]?ea|vaginitis|nephrolithiasis|urolithiasis|pyelonephritis|infertility|hydronephrosis)\b/i],
+  ['pregnancy', /\b(pregnan\w*|gestation\w*|pre-?eclampsia|postpartum|prenatal|miscarriage)\b/i],
+  ['perinatal', /\b(neonatal|newborn|prematurity|preterm infant)\b/i],
+  ['congenital', /\b(congenital|down syndrome|cleft (lip|palate)|spina bifida)\b/i],
+  ['symptoms', /\b(chest pain|abdominal pain|dizziness|fatigue|nausea|vomiting|fever|cough|headache|syncope|edema|weight loss|shortness of breath|dyspn[o]?ea|palpitations?|malaise|loss of appetite)\b/i],
+  ['injury', /\b(fracture\w*|sprain\w*|laceration\w*|contusion\w*|concussion\w*|dislocation\w*|burns?|wound|poisoning|overdose|injury|bite)\b/i],
+];
+/** System guessed from a problem name, or null when the name does not clearly point to one system. Pregnancy and cancer words win over organ words ("gestational diabetes", "lung cancer"). */
+function nameSystem(name) {
+  const t = String(name || ''); const hit = NAME_SYSTEMS.filter(([, re]) => re.test(t)).map(([k]) => k);
+  if (hit.includes('pregnancy')) return 'pregnancy'; if (hit.includes('oncology')) return 'oncology';
+  if (/\bosteopor\w*|\bpathologic\w* fracture/i.test(t)) return 'musculoskeletal';
+  return hit.length === 1 ? hit[0] : null;
+}
+/** Body system of one problem description: from its first ICD code that maps to a system, else from its name when that is clear, else Unclassified. */
+function problemSystem(d) {
+  for (const c of d.codes || []) { if (!/^ICD/.test(c.label)) continue; const k = icdSystem(c.label, c.code); if (k) return { key: k, how: 'icd' }; }
+  const k = nameSystem(d.name); return k ? { key: k, how: 'name' } : { key: 'unclassified', how: 'none' };
+}
+
+/** Group problem resources. Returns Map(resource -> { id, label, size, system, systemLabel, how, code, codeSort }).
+    label: the most common name in the group (ties: the name with the most words, so "Type 2 diabetes mellitus" beats "DM2", then alphabetical).
+    system: the body system of the group, by majority of its members' ICD codes, else from the member names when clear, else Unclassified (how: 'icd' | 'name' | 'none').
+    code: the group's lead ICD code (lowest ICD-10-CM / ICD-10 code, else lowest ICD-9); codeSort orders ICD-10 groups, then ICD-9 only groups, then groups without an ICD code. */
+function problemGroups(problems) {
+  const ds = problems.map(r => describe(r)); const parent = problems.map((_, i) => i);
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const seen = new Map();
+  ds.forEach((d, i) => { for (const k of problemKeys(d)) { if (seen.has(k)) { const a = find(i), b = find(seen.get(k)); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); } else seen.set(k, i); } });
+  const comps = new Map(); problems.forEach((_, i) => { const root = find(i); (comps.get(root) || comps.set(root, []).get(root)).push(i); });
+  const out = new Map(); const norm = c => String(c).toUpperCase().replace(/[.\s]/g, '');
+  for (const [root, idx] of comps) {
+    const tally = new Map(); for (const i of idx) { const n = (ds[i].name || '').trim() || 'Unnamed problem'; tally.set(n, (tally.get(n) || 0) + 1); }
+    const label = [...tally.entries()].sort((a, b) => b[1] - a[1] || b[0].split(/\s+/).length - a[0].split(/\s+/).length || a[0].localeCompare(b[0]))[0][0];
+    const votes = new Map(), nameVotes = new Map(); const icd10 = [], icd9 = [];
+    for (const i of idx) {
+      const ps = problemSystem(ds[i]); if (ps.how === 'icd') votes.set(ps.key, (votes.get(ps.key) || 0) + 1); else if (ps.how === 'name') nameVotes.set(ps.key, (nameVotes.get(ps.key) || 0) + 1);
+      for (const c of ds[i].codes || []) { if (c.label === 'ICD-10-CM' || c.label === 'ICD-10') icd10.push(c.code); else if (/^ICD-9/.test(c.label)) icd9.push(c.code); }
+    }
+    const best = m => [...m.entries()].sort((a, b) => b[1] - a[1] || SYS_ORDER.get(a[0]) - SYS_ORDER.get(b[0]))[0];
+    const sys = votes.size ? { key: best(votes)[0], how: 'icd' } : nameVotes.size ? { key: best(nameVotes)[0], how: 'name' } : { key: 'unclassified', how: 'none' };
+    const low = a => a.slice().sort((x, y) => norm(x) < norm(y) ? -1 : norm(x) > norm(y) ? 1 : 0)[0];
+    const code = icd10.length ? low(icd10) : icd9.length ? low(icd9) : '';
+    const codeSort = icd10.length ? '1' + norm(code) : icd9.length ? '2' + norm(code) : '9';
+    for (const i of idx) out.set(problems[i], { id: 'g' + root, label, size: idx.length, system: sys.key, systemLabel: SYS_LABEL.get(sys.key), how: sys.how, code, codeSort });
+  }
+  return out;
+}
+/** Order problem resources. mode: 'problem' (unified problem, then date), 'system' (body system, then unified problem, then date), 'icd' (lead ICD code, then date), 'date' (date, then unified problem). dir: 'desc' (newest first) or 'asc'.
+    Undated problems come last in every date order. Returns { rows, groups, startsGroup, startsSystem } where the start sets hold the first resource of each group / system in the order. */
+function sortProblems(problems, mode, dir) {
+  const groups = problemGroups(problems); const ds = new Map(problems.map(r => [r, describe(r)])); const mult = dir === 'asc' ? 1 : -1;
+  const key = r => String(ds.get(r).date || '').slice(0, 19), g = r => groups.get(r);
+  const dateCmp = (a, b) => { const x = key(a), y = key(b); if (!x || !y) return (!x) - (!y); return (x < y ? -1 : x > y ? 1 : 0) * mult; };
+  const text = (a, b) => String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }), idCmp = (a, b) => g(a).id < g(b).id ? -1 : g(a).id > g(b).id ? 1 : 0;
+  const groupCmp = (a, b) => text(g(a).label, g(b).label) || idCmp(a, b), nameCmp = (a, b) => text(ds.get(a).name || '', ds.get(b).name || '');
+  const sysCmp = (a, b) => SYS_ORDER.get(g(a).system) - SYS_ORDER.get(g(b).system);
+  const cmp = { problem: (a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b), date: (a, b) => dateCmp(a, b) || groupCmp(a, b) || nameCmp(a, b),
+    system: (a, b) => sysCmp(a, b) || groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b), icd: (a, b) => (g(a).codeSort < g(b).codeSort ? -1 : g(a).codeSort > g(b).codeSort ? 1 : 0) || groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b) }[mode] || null;
+  const rows = problems.slice().sort(cmp || ((a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b)));
+  const startsGroup = new Set(), startsSystem = new Set();
+  if (mode !== 'date') rows.forEach((r, i) => { if (!i || g(rows[i - 1]).id !== g(r).id) startsGroup.add(r); if (mode === 'system' && (!i || g(rows[i - 1]).system !== g(r).system)) startsSystem.add(r); });
+  return { rows, groups, startsGroup, startsSystem };
+}
+
 /* ---------------- orders ---------------- */
 const ORDER_TYPES = ['Medication', 'Laboratory', 'Imaging', 'Consult', 'Procedure', 'Diet / Nursing', 'Other'];
 function orderTypeOf(r) {
@@ -2513,7 +2736,14 @@ function describe(r) {
       if (k === 'func') { const fi = funcInfo(r); if (fi) { d.scale = fi.scale; d.score = fi.score; d.meaning = fi.meaning; d.name = FUNC_SCALES[fi.scale].name; } }
       break;
     }
-    case 'Condition': d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate || (r.onsetPeriod || {}).start; d.status = ((r.verificationStatus || {}).coding || [{}])[0].code === 'refuted' ? 'refuted' : ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.end = r.abatementDateTime; d.code = ((r.code.coding || [])[0] || {}); break;
+    case 'Condition': {
+      d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate || (r.onsetPeriod || {}).start; d.status = ((r.verificationStatus || {}).coding || [{}])[0].code === 'refuted' ? 'refuted' : ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.end = r.abatementDateTime;
+      const cs = codesOf(r.code); d.codes = cs; d.codesText = cs.map(c => c.label + ' ' + c.code).join('; ');      // all codes, ICD-10-CM / other ICD first
+      d.code = cs.length ? ((r.code.coding || []).find(c => c.code === cs[0].code && c.system === cs[0].system) || {}) : ((r.code.coding || [])[0] || {});
+      const pi = readProvider(r, r.asserter || r.recorder, ''); d.providerInfo = pi; d.provider = providerText(pi); d.providerRole = r.asserter ? 'asserted' : r.recorder ? 'recorded' : '';
+      d.institution = (pi && pi.org) || sourceSystems(r);
+      break;
+    }
     case 'AllergyIntolerance': d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate; d.reaction = (r.reaction || []).flatMap(x => (x.manifestation || []).map(codeText)).join(', '); d.severity = (r.reaction || []).map(x => x.severity).filter(Boolean).join(', ') || r.criticality || ''; d.status = ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.category = (r.category || []).join(', '); break;
     case 'MedicationRequest': case 'MedicationStatement': {
       d.name = medName(r); d.date = r.authoredOn || (r.effectivePeriod || {}).start || r.effectiveDateTime || r.dateAsserted; d.end = (r.effectivePeriod || {}).end; d.status = r.status;
@@ -2523,17 +2753,18 @@ function describe(r) {
         d.orderType = 'Medication'; d.rx = ((r.identifier || []).find(i => /rx/i.test(codeText(i.type) || i.system || '')) || (r.identifier || [])[0] || {}).value || '';
         d.quantity = q ? [q.value, q.unit || q.code].filter(x => x != null && x !== '').join(' ') : ''; d.refills = dr.numberOfRepeatsAllowed != null ? String(dr.numberOfRepeatsAllowed) : '';
         d.days = dr.expectedSupplyDuration ? [dr.expectedSupplyDuration.value, dr.expectedSupplyDuration.unit || 'days'].join(' ') : '';
-        d.prescriber = (r.requester || {}).display || ''; d.reason = (r.reasonCode || []).map(codeText).join(', ');
+        d.prescriber = (r.requester || {}).display || ''; d.reason = (r.reasonCode || []).map(codeText).join(', '); d.prescriberInfo = readProvider(r, r.requester, sourceSystems(r)); d.prescriberText = providerText(d.prescriberInfo);
         const dsp = dispensesFor(r); const fin = dsp.flatMap(x => (x.performer || []).map(p => ({ p, fn: ((p.function || {}).coding || [{}])[0].code || '' })));
         const chk = fin.find(x => /finalcheck|check|verif/i.test(x.fn)) || fin.find(x => /pharm/i.test(x.fn + ' ' + codeText(x.p.function || {}))) || fin[0];
         d.verifier = chk && chk.p.actor ? (chk.p.actor.display || '') : ((dr.performer || {}).display || '');
+        d.verifierInfo = chk && chk.p.actor ? readProvider(dsp.find(x => (x.performer || []).includes(chk.p)), chk.p.actor, '') : readProvider(r, dr.performer, ''); d.verifierText = providerText(d.verifierInfo);
         const last = dsp.map(x => x.whenHandedOver || x.whenPrepared).filter(Boolean).sort().pop(); if (last) d.lastFilled = last;
       }
       break;
     }
     case 'ServiceRequest': {
       d.name = codeText(r.code) || (r.orderDetail || []).map(codeText).join(', ') || 'Order'; d.date = r.authoredOn || r.occurrenceDateTime || (r.occurrencePeriod || {}).start; d.status = r.status; d.orderType = orderTypeOf(r);
-      d.prescriber = (r.requester || {}).display || ''; d.verifier = ''; d.priority = r.priority && r.priority !== 'routine' ? r.priority : '';
+      d.prescriber = (r.requester || {}).display || ''; d.prescriberInfo = readProvider(r, r.requester, sourceSystems(r)); d.prescriberText = providerText(d.prescriberInfo); d.verifier = ''; d.priority = r.priority && r.priority !== 'routine' ? r.priority : '';
       d.performer = (Array.isArray(r.performer) ? r.performer : r.performer ? [r.performer] : []).map(p => p.display || '').filter(Boolean).join('; ');
       d.reason = (r.reasonCode || []).map(codeText).join(', '); d.comments = (r.note || []).map(n => n.text).join(' / '); d.code = ((r.code && r.code.coding || [])[0] || {});
       d.sig = (r.orderDetail || []).map(codeText).filter(Boolean).join(', ');
@@ -2546,6 +2777,8 @@ function describe(r) {
     case 'DocumentReference': case 'DiagnosticReport':
       d.name = r.description || codeText(r.type) || codeText(r.code) || 'Document'; d.date = r.date || ((r.context || {}).period || {}).start || r.effectiveDateTime || (r.effectivePeriod || {}).start || r.issued;
       d.author = (r.author || r.performer || r.resultsInterpreter || []).map(a => a.display || a.reference).join('; '); d.custodian = (r.custodian || {}).display || '';
+      { const a0 = (Array.isArray(r.author) ? r.author : r.author ? [r.author] : [])[0] || (r.performer || [])[0] || (r.resultsInterpreter || [])[0];
+        d.authorInfo = readProvider(r, a0, d.custodian || sourceSystems(r)); d.authorText = providerText(d.authorInfo); }
       d.status = r.status; break;
     default: d.name = codeText(r.code) || codeText(r.type) || r.resourceType; d.date = r.date || r.created || r.recorded || r.authoredOn || (r.period || r.billablePeriod || {}).start;
   }
@@ -2697,7 +2930,7 @@ function labPanels(obs) {
   pages.sort((x, y) => kv(x.key) < kv(y.key) ? 1 : kv(x.key) > kv(y.key) ? -1 : 0);
   return pages;
 }
-root.CPRSEngine = { ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
+root.CPRSEngine = { BODY_SYSTEMS, icdSystem, nameSystem, sortProblems, problemGroups, codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
@@ -2733,7 +2966,7 @@ function listView(id, cols, rows, opt) {
   views[id].rows = rows; views[id].cols = cols; views[id].opt = opt;
   let rs = rows.slice();
   if (st.sort != null) { const c = cols[st.sort]; const k = c.key || (x => x.d[c.f]); rs.sort((a, b) => { const x = k(a), y = k(b); return (x < y ? -1 : x > y ? 1 : 0) * st.dir; }); }
-  const head = '<tr>' + cols.map((c, i) => '<th class="sortable' + (c.num ? ' num' : '') + '" data-i="' + i + '">' + esc(c.h) + (st.sort === i ? (st.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
+  const head = '<tr>' + cols.map((c, i) => '<th class="' + (c.nosort ? '' : 'sortable') + (c.num ? ' num' : '') + '" data-i="' + i + '">' + esc(c.h) + (st.sort === i ? (st.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
   const body = rs.map((x, i) => {
     let tr = '<tr tabindex="0" class="row' + (ui.sel[id] === x.r ? ' sel' : '') + '" data-i="' + rows.indexOf(x) + '">' + cols.map(c => '<td class="' + (c.num ? 'num ' : '') + (c.wrap ? 'wrap ' : '') + (c.cls ? c.cls(x) : '') + '">' + (c.html ? c.html(x) : esc(c.fn ? c.fn(x) : x.d[c.f])) + '</td>').join('') + '</tr>';
     if (opt.sub) { const s = opt.sub(x); if (s) tr += '<tr class="sub"><td></td><td colspan="' + (cols.length - 1) + '">' + esc(s) + '</td></tr>'; }
@@ -2771,13 +3004,19 @@ function sourcesHtml(r) {
   return '<table class="lv"><thead><tr><th>Source file</th><th>Page(s)</th><th>Location in source</th><th>Format</th><th>Extraction</th><th>System</th><th>Imported</th></tr></thead><tbody>' +
     s.map(x => '<tr><td>' + esc(x.file) + '</td><td>' + esc(x.pages || '—') + '</td><td class="wrap">' + esc(x.locator || '') + '</td><td>' + esc(x.format) + '</td><td>' + esc(x.method || 'structured import') + '</td><td>' + esc(x.system || '') + '</td><td>' + esc(fmtDT(x.importedAt)) + '</td></tr>').join('') + '</tbody></table>';
 }
+function providerLines(p, noOrg) {                                              // name with degree, then specialty and institution, when the source gives them
+  if (!p) return ''; const n = E.providerName(p); return [esc(n), p.specialty && 'Specialty: ' + esc(p.specialty), p.org && !noOrg && 'Institution: ' + esc(p.org)].filter(Boolean).join('<br>');
+}
 function detail(r) {
   const d = E.describe(r); const k = d.kind;
   const code = d.code && d.code.code ? (d.code.system || '').replace(/^https?:\/\//, '') + ' ' + d.code.code : '';
   let pairs;
   if (r.resourceType === 'Observation') pairs = [['Test / measurement', d.name], ['Code', code], ['Date/time collected', fmtVista(d.date)], ['Reported', d.issued ? fmtVista(d.issued) : ''], ['Result', d.value], ['Units', d.unit], ['Lower limit of normal', d.low], ['Upper limit of normal', d.high], ['Reference range (as printed)', d.range], ['Abnormal flag', d.flag], ['Specimen / sample type', d.specimen], ['Performing lab', d.performer], ['Comments', d.comments], ['Status', d.status], ['Category', k]];
-  else if (['note', 'consult', 'dcsumm', 'radiology', 'pathology', 'unstructured'].includes(k)) pairs = [['Title', d.name], ['Date/time', fmtVista(d.date) || 'not available'], ['Author', d.author], ['Source facility', d.custodian], ['Status', d.status], ['Class', k]];
-  else pairs = Object.entries(d).filter(([a, b]) => !['type', 'kind', 'code'].includes(a) && typeof b !== 'object').map(([a, b]) => [a.replace(/^\w/, c => c.toUpperCase()), /date|end/.test(a) ? fmtVista(b) : b]).concat(code ? [['Code', code]] : []);
+  else if (r.resourceType === 'Condition') pairs = [['Problem', d.name], ['Status', d.status], ['Onset / recorded', fmtVista(d.date)], ['Resolved', fmtVista(d.end)],
+    ['Codes (ICD first)', d.codes.map(c => '<b>' + esc(c.label) + '</b> ' + esc(c.code) + (c.display ? ' <small>' + esc(c.display) + '</small>' : '')).join('<br>'), true],
+    [d.providerRole === 'recorded' ? 'Recorded by' : 'Endorsed by', providerLines(d.providerInfo, true), true], ['Institution', d.institution]];
+  else if (['note', 'consult', 'dcsumm', 'radiology', 'pathology', 'unstructured'].includes(k)) pairs = [['Title', d.name], ['Date/time', fmtVista(d.date) || 'not available'], ['Author', providerLines(d.authorInfo) || esc(d.author), true], ['Source facility', d.custodian], ['Status', d.status], ['Class', k]];
+  else pairs = Object.entries(d).filter(([a, b]) => !['type', 'kind', 'code', 'codesText', 'prescriberText', 'verifierText', 'authorText'].includes(a) && typeof b !== 'object').map(([a, b]) => [a.replace(/^\w/, c => c.toUpperCase()), /date|end/.test(a) ? fmtVista(b) : b]).concat(code ? [['Code', code]] : []);
   const text = ['note', 'consult', 'dcsumm', 'radiology', 'pathology', 'unstructured'].includes(k) ? '<fieldset><legend>Text</legend><pre class="note sunken" style="max-height:240px;overflow:auto">' + esc(E.docText(r)) + '</pre></fieldset>' : '';
   const json = JSON.stringify(Object.assign({ resourceType: r.resourceType, id: r.id }, r), null, 2);
   dialog('Detailed Display — ' + r.resourceType, '<fieldset><legend>Data element</legend>' + kvHtml(pairs) + '</fieldset>' + text +
@@ -2895,12 +3134,35 @@ function vName(x) { const c = ((x.r.code || {}).coding || []).find(c => VABBR[c.
 /* ---------------- problems / meds ---------------- */
 function renderProblems() {
   const all = items('problem'); const v = ui.probView;
-  const rows = all.filter(x => v === 'both' || (v === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).sort(byDateDesc);
+  const inView = x => v === 'both' || (v === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status));
+  const byRes = new Map(all.map(x => [x.r, x]));
+  const sortBy = ui.probSort = ui.probSort || 'problem';
+  const sorted = E.sortProblems(all.map(x => x.r), sortBy, ui.probDir === 'asc' ? 'asc' : 'desc');       // groups and systems are made from every problem, so a problem keeps them when the view changes
+  const grp = x => sorted.groups.get(x.r);
+  const rows = sorted.rows.map(r => byRes.get(r)).filter(inView);
+  const gStart = new Set(), sStart = new Set(); let lg = null, ls = null;                                   // first row of each group / system among the rows shown
+  rows.forEach(x => { const g = grp(x); if (sortBy !== 'date' && g.id !== lg) gStart.add(x); if (sortBy === 'system' && g.system !== ls) sStart.add(x); lg = g.id; ls = g.system; });
+  const nSys = {}; rows.forEach(x => { nSys[grp(x).system] = (nSys[grp(x).system] || 0) + 1; });
+  const reset = () => { if (views.prob) views.prob.sort = null; };                                         // a header click sorts one column on its own; choosing a sort order here goes back to the multi-level order
   on('[data-pv]', 'click', e => { ui.probView = e.currentTarget.dataset.pv; render(); });
+  on('[data-ps]', 'click', e => { ui.probSort = e.currentTarget.dataset.ps; reset(); render(); });
+  on('[data-pd]', 'click', e => { ui.probDir = e.currentTarget.dataset.pd; reset(); render(); });
   const opt = [['active', 'Active'], ['inactive', 'Inactive / Resolved'], ['both', 'Both active and inactive']];
-  return '<div class="split"><div class="left" style="flex-basis:200px"><div class="lbl">View options</div><div class="box sunken"><ul class="list">' + opt.map(([k, t]) => '<li tabindex="0" data-pv="' + k + '" class="' + (v === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length + '</span></li>').join('') + '</ul></div></div>' +
+  const li = (attr, k, cur, t, n) => '<li tabindex="0" ' + attr + '="' + k + '" class="' + (cur === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + (n == null ? '' : n) + '</span></li>';
+  const cls = x => (gStart.has(x) ? 'gs' : '') + (sStart.has(x) ? ' ss' : '');
+  const cols = [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Problem (as recorded)', f: 'name', wrap: true },
+    { h: 'Unified Problem', html: x => esc(grp(x).label) + (gStart.has(x) ? ' <small style="color:var(--muted)">(' + (grp(x).size > 1 ? grp(x).size + ' records' : '1 record') + (sortBy === 'icd' && grp(x).code ? ', ' + esc(grp(x).code) : '') + ')</small>' : ''), wrap: true, nosort: true },
+    { h: 'Body System', html: x => (sStart.has(x) ? '<b>' + esc(grp(x).systemLabel) + '</b> <small style="color:var(--muted)">(' + nSys[grp(x).system] + ')</small>' : esc(grp(x).systemLabel)) + (grp(x).how === 'name' ? ' <small style="color:var(--muted)">(from name)</small>' : ''), wrap: true, nosort: true },
+    { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date), nosort: true }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) },
+    { h: 'Code Type', html: x => x.d.codes.map(c => esc(c.label)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].label : '' }, { h: 'Code', html: x => x.d.codes.map(c => esc(c.code)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].code : '' },
+    { h: 'Endorsed / Recorded By', fn: x => x.d.provider || '', wrap: true }, { h: 'Institution', fn: x => x.d.institution || '', wrap: true },
+    { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }].map(c => Object.assign(c, { cls }));
+  return '<div class="split"><div class="left" style="flex-basis:230px"><div class="lbl">View options</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + opt.map(([k, t]) => li('data-pv', k, v, t, all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length)).join('') + '</ul></div>' +
+    '<div class="lbl">Sort by</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-ps', 'problem', sortBy, 'Unified problem, then date') + li('data-ps', 'system', sortBy, 'Body system, then problem, then date') + li('data-ps', 'icd', sortBy, 'ICD code, then date') + li('data-ps', 'date', sortBy, 'Date, then unified problem') + '</ul></div>' +
+    '<div class="lbl">Date order</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-pd', 'desc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Newest first') + li('data-pd', 'asc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Oldest first') + '</ul></div>' +
+    '<div class="plain">Similar problems share a code, an ICD category (for example E11.9 and E11.65), or the same words. They are grouped for sorting only; nothing is merged, so you can decide whether records are the same problem.<br><br>Body systems follow the ICD-10 chapters, with neoplasms under Oncology. A problem with no ICD code is placed from its name only when the name clearly points to one system ("from name"); otherwise it is Unclassified, listed last.</div></div>' +
     '<div class="right"><div class="lbl">' + opt.find(o => o[0] === v)[1] + ' Problems <small>(' + rows.length + ') — double-click a row for detail and source</small></div><div class="box sunken">' +
-    listView('prob', [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Description', f: 'name', wrap: true }, { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) }, { h: 'Code', fn: x => x.d.code && x.d.code.code ? x.d.code.code : '' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], rows) + '</div></div></div>';
+    listView('prob', cols, rows) + '</div></div></div>';
 }
 const MED_EXPIRED = /^(completed|stopped|cancelled|expired|entered-in-error|not-taken|discontinued|inactive)$/;
 const medExpired = x => MED_EXPIRED.test(x.d.status || '') || !!(x.d.end && Date.parse(x.d.end) < Date.now() && x.r.resourceType === 'MedicationRequest' && x.d.status !== 'active');
@@ -2924,7 +3186,7 @@ function renderOrders() {                                                    // 
   on('[data-ot]', 'click', e => { ui.ordType = e.currentTarget.dataset.ot; render(); });
   const left = '<div class="left" style="flex-basis:190px"><div class="lbl">Order types</div><div class="box sunken"><ul class="list">' +
     [['all', 'All Orders', all.length]].concat(types.map(t => [t, t, all.filter(x => x.d.orderType === t).length])).map(([k, t, n]) => '<li tabindex="0" data-ot="' + esc(k) + '" class="' + (sel === k ? 'sel' : '') + '"><span>' + esc(t) + '</span><span>' + n + '</span></li>').join('') + '</ul></div></div>';
-  const colsFor = t => [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }, { h: 'Order', f: 'name', wrap: true }, { h: 'Status', f: 'status' }, { h: 'Ordered By', fn: x => x.d.prescriber || '', wrap: true }].concat(t === 'Medication' ? [{ h: 'Verified By (Pharmacist)', fn: x => x.d.verifier || '', wrap: true }] : [], [{ h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }]);
+  const colsFor = t => [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }, { h: 'Order', f: 'name', wrap: true }, { h: 'Status', f: 'status' }, { h: 'Ordered By', fn: x => x.d.prescriberText || x.d.prescriber || '', wrap: true }].concat(t === 'Medication' ? [{ h: 'Verified By (Pharmacist)', fn: x => x.d.verifierText || x.d.verifier || '', wrap: true }] : [], [{ h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }]);
   const sub = x => [x.d.sig, x.d.quantity && 'Qty ' + x.d.quantity, x.d.refills !== '' && x.d.refills != null && x.r.resourceType === 'MedicationRequest' ? 'Refills ' + x.d.refills : '', x.d.priority && 'Priority: ' + x.d.priority, x.d.reason && 'Reason: ' + x.d.reason, x.d.performer && 'To: ' + x.d.performer, x.d.comments].filter(Boolean).join('  |  ');
   const sections = (sel === 'all' ? types : [sel]).map(t => { const rows = all.filter(x => x.d.orderType === t);
     return '<div class="lbl">' + esc(t) + ' <small>(' + rows.length + ')</small></div><div class="box sunken" style="flex:0 0 auto">' + listView('ord_' + t, colsFor(t), rows, { sub }) + '</div>'; }).join('');
@@ -2957,13 +3219,13 @@ function renderDocs(which) {
   on('#docq', 'input', e => { ui.docFilter = e.target.value; const pos = e.target.selectionStart; render(); const s = $('#docq'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } });
   on('#docdetail', 'click', () => cur && detail(cur.r));
   return '<div class="split"><div class="left" style="flex-basis:360px"><div class="toolbar"><b>' + label + '</b> <small>(' + docs.length + ')</small><input type="search" id="docq" placeholder="Search text" value="' + esc(ui.docFilter) + '" aria-label="Search note text"></div><div class="box sunken">' +
-    listView(key, [{ h: 'Date', fn: x => fmtDT(x.d.date, false), key: x => sortKey(x.d.date) }, { h: 'Title', f: 'name' }, { h: 'Author', f: 'author' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], docs, { rerender: true, empty: q ? 'No documents match.' : 'No documents found.' }) +
+    listView(key, [{ h: 'Date', fn: x => fmtDT(x.d.date, false), key: x => sortKey(x.d.date) }, { h: 'Title', f: 'name' }, { h: 'Author', fn: x => x.d.authorInfo ? E.providerName(x.d.authorInfo) : x.d.author, wrap: true }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], docs, { rerender: true, empty: q ? 'No documents match.' : 'No documents found.' }) +
     '</div></div><div class="right">' + docView(cur) + '</div></div>';
 }
 function docView(cur) {
   if (!cur) return '<div class="box sunken"><div class="empty">Select a document.</div></div>';
   const s = E.sources(cur.r);
-  return '<div class="notehdr raised"><span><b>' + esc(cur.d.name) + '</b></span><span>' + esc(fmtVista(cur.d.date) || 'Date not available') + '</span><span>' + esc(cur.d.author || 'Author not stated') + '</span>' + (cur.d.custodian ? '<span>' + esc(cur.d.custodian) + '</span>' : '') +
+  return '<div class="notehdr raised"><span><b>' + esc(cur.d.name) + '</b></span><span>' + esc(fmtVista(cur.d.date) || 'Date not available') + '</span><span>' + esc(cur.d.authorText || cur.d.author || 'Author not stated') + '</span>' + (cur.d.custodian ? '<span>' + esc(cur.d.custodian) + '</span>' : '') +
     '<span class="src">Source: ' + esc(s.map(x => x.file + (x.pages ? ' p.' + x.pages : '') + (x.locator ? ' (' + x.locator + ')' : '')).join('; ')) + '</span><button id="docdetail" style="margin-left:auto">Details…</button></div>' +
     '<div class="box sunken"><pre class="note">' + esc(E.docText(cur.r)) + '</pre></div>';
 }
