@@ -2165,6 +2165,39 @@ function provRef(host, info) {
 }
 const sourceSystems = r => [...new Set(sources(r).map(s => s.system).filter(Boolean))].join('; ');      // the institution(s) a record was imported from
 
+/* ---------------- unified problems ----------------
+   Problems from different sources are often the same condition written differently. For sorting, every problem gets a "unified problem": problems are put in one group when
+   they share a code (same system and code, whatever the spelling of the system), share an ICD category (the first three characters of an ICD-10 / ICD-9 disease code, so
+   E11.9 and E11.65 are together; symptom, injury, status and external-cause chapters are compared exactly), or use the same words in any order. Nothing is merged or removed:
+   the problem list keeps every record and shows the group beside each one, so the reader decides whether they are the same or distinct. */
+const PROB_STOP = new Set(['OF', 'THE', 'AND', 'WITH', 'WITHOUT', 'DUE', 'TO', 'IN', 'A', 'AN', 'UNSPECIFIED', 'NOS', 'UNSPEC']);
+const probWords = name => [...new Set(NN(String(name || '').replace(/\([^)]*\)/g, ' ')).split(' ').filter(t => t && !PROB_STOP.has(t)))].sort().join(' ');
+function problemKeys(d) {
+  const keys = [];
+  for (const c of d.codes || []) {
+    const code = String(c.code).toUpperCase().replace(/[.\s]/g, ''); keys.push('c:' + c.label + ':' + code);
+    if ((c.label === 'ICD-10-CM' || c.label === 'ICD-10') && /^[A-N]\d\d/.test(code)) keys.push('cat:ICD10:' + code.slice(0, 3));
+    else if ((c.label === 'ICD-9-CM' || c.label === 'ICD-9') && /^\d{3}/.test(code)) keys.push('cat:ICD9:' + code.slice(0, 3));
+  }
+  const w = probWords(d.name); if (w) keys.push('t:' + w);
+  return keys;
+}
+/** Group problem resources. Returns Map(resource -> { id, label, size }); the label is the most common name in the group (ties: the name with the most words, so "Type 2 diabetes mellitus" beats "DM2", then alphabetical). */
+function problemGroups(problems) {
+  const ds = problems.map(r => describe(r)); const parent = problems.map((_, i) => i);
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const seen = new Map();
+  ds.forEach((d, i) => { for (const k of problemKeys(d)) { if (seen.has(k)) { const a = find(i), b = find(seen.get(k)); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); } else seen.set(k, i); } });
+  const comps = new Map(); problems.forEach((_, i) => { const root = find(i); (comps.get(root) || comps.set(root, []).get(root)).push(i); });
+  const out = new Map();
+  for (const [root, idx] of comps) {
+    const tally = new Map(); for (const i of idx) { const n = (ds[i].name || '').trim() || 'Unnamed problem'; tally.set(n, (tally.get(n) || 0) + 1); }
+    const label = [...tally.entries()].sort((a, b) => b[1] - a[1] || b[0].split(/\s+/).length - a[0].split(/\s+/).length || a[0].localeCompare(b[0]))[0][0];
+    for (const i of idx) out.set(problems[i], { id: 'g' + root, label, size: idx.length });
+  }
+  return out;
+}
+
 /* ---------------- orders ---------------- */
 const ORDER_TYPES = ['Medication', 'Laboratory', 'Imaging', 'Consult', 'Procedure', 'Diet / Nursing', 'Other'];
 function orderTypeOf(r) {
@@ -2391,5 +2424,5 @@ function labPanels(obs) {
   pages.sort((x, y) => kv(x.key) < kv(y.key) ? 1 : kv(x.key) > kv(y.key) ? -1 : 0);
   return pages;
 }
-root.CPRSEngine = { codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
+root.CPRSEngine = { problemGroups, codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

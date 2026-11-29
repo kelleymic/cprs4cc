@@ -74,6 +74,7 @@ table.lv { border-collapse: collapse; width: 100%; font: 11px var(--ui); }
 table.lv th { position: sticky; top: 0; background: var(--face); text-align: left; font-weight: normal; padding: 2px 5px; border: 1px solid; border-color: var(--hilite) var(--shadow) var(--shadow) var(--hilite); white-space: nowrap; cursor: default; z-index: 1; }
 table.lv th.sortable { cursor: pointer; }
 table.lv td { padding: 1px 5px; white-space: nowrap; vertical-align: top; }
+table.lv td.gs { border-top: 2px solid var(--shadow); }
 table.lv td.wrap { white-space: normal; min-width: 180px; }
 table.lv tr.row { cursor: default; }
 table.lv tr.row:hover td { background: #eef3ff; }
@@ -2558,6 +2559,39 @@ function provRef(host, info) {
 }
 const sourceSystems = r => [...new Set(sources(r).map(s => s.system).filter(Boolean))].join('; ');      // the institution(s) a record was imported from
 
+/* ---------------- unified problems ----------------
+   Problems from different sources are often the same condition written differently. For sorting, every problem gets a "unified problem": problems are put in one group when
+   they share a code (same system and code, whatever the spelling of the system), share an ICD category (the first three characters of an ICD-10 / ICD-9 disease code, so
+   E11.9 and E11.65 are together; symptom, injury, status and external-cause chapters are compared exactly), or use the same words in any order. Nothing is merged or removed:
+   the problem list keeps every record and shows the group beside each one, so the reader decides whether they are the same or distinct. */
+const PROB_STOP = new Set(['OF', 'THE', 'AND', 'WITH', 'WITHOUT', 'DUE', 'TO', 'IN', 'A', 'AN', 'UNSPECIFIED', 'NOS', 'UNSPEC']);
+const probWords = name => [...new Set(NN(String(name || '').replace(/\([^)]*\)/g, ' ')).split(' ').filter(t => t && !PROB_STOP.has(t)))].sort().join(' ');
+function problemKeys(d) {
+  const keys = [];
+  for (const c of d.codes || []) {
+    const code = String(c.code).toUpperCase().replace(/[.\s]/g, ''); keys.push('c:' + c.label + ':' + code);
+    if ((c.label === 'ICD-10-CM' || c.label === 'ICD-10') && /^[A-N]\d\d/.test(code)) keys.push('cat:ICD10:' + code.slice(0, 3));
+    else if ((c.label === 'ICD-9-CM' || c.label === 'ICD-9') && /^\d{3}/.test(code)) keys.push('cat:ICD9:' + code.slice(0, 3));
+  }
+  const w = probWords(d.name); if (w) keys.push('t:' + w);
+  return keys;
+}
+/** Group problem resources. Returns Map(resource -> { id, label, size }); the label is the most common name in the group (ties: the name with the most words, so "Type 2 diabetes mellitus" beats "DM2", then alphabetical). */
+function problemGroups(problems) {
+  const ds = problems.map(r => describe(r)); const parent = problems.map((_, i) => i);
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const seen = new Map();
+  ds.forEach((d, i) => { for (const k of problemKeys(d)) { if (seen.has(k)) { const a = find(i), b = find(seen.get(k)); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); } else seen.set(k, i); } });
+  const comps = new Map(); problems.forEach((_, i) => { const root = find(i); (comps.get(root) || comps.set(root, []).get(root)).push(i); });
+  const out = new Map();
+  for (const [root, idx] of comps) {
+    const tally = new Map(); for (const i of idx) { const n = (ds[i].name || '').trim() || 'Unnamed problem'; tally.set(n, (tally.get(n) || 0) + 1); }
+    const label = [...tally.entries()].sort((a, b) => b[1] - a[1] || b[0].split(/\s+/).length - a[0].split(/\s+/).length || a[0].localeCompare(b[0]))[0][0];
+    for (const i of idx) out.set(problems[i], { id: 'g' + root, label, size: idx.length });
+  }
+  return out;
+}
+
 /* ---------------- orders ---------------- */
 const ORDER_TYPES = ['Medication', 'Laboratory', 'Imaging', 'Consult', 'Procedure', 'Diet / Nursing', 'Other'];
 function orderTypeOf(r) {
@@ -2784,7 +2818,7 @@ function labPanels(obs) {
   pages.sort((x, y) => kv(x.key) < kv(y.key) ? 1 : kv(x.key) > kv(y.key) ? -1 : 0);
   return pages;
 }
-root.CPRSEngine = { codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
+root.CPRSEngine = { problemGroups, codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
@@ -2820,7 +2854,7 @@ function listView(id, cols, rows, opt) {
   views[id].rows = rows; views[id].cols = cols; views[id].opt = opt;
   let rs = rows.slice();
   if (st.sort != null) { const c = cols[st.sort]; const k = c.key || (x => x.d[c.f]); rs.sort((a, b) => { const x = k(a), y = k(b); return (x < y ? -1 : x > y ? 1 : 0) * st.dir; }); }
-  const head = '<tr>' + cols.map((c, i) => '<th class="sortable' + (c.num ? ' num' : '') + '" data-i="' + i + '">' + esc(c.h) + (st.sort === i ? (st.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
+  const head = '<tr>' + cols.map((c, i) => '<th class="' + (c.nosort ? '' : 'sortable') + (c.num ? ' num' : '') + '" data-i="' + i + '">' + esc(c.h) + (st.sort === i ? (st.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
   const body = rs.map((x, i) => {
     let tr = '<tr tabindex="0" class="row' + (ui.sel[id] === x.r ? ' sel' : '') + '" data-i="' + rows.indexOf(x) + '">' + cols.map(c => '<td class="' + (c.num ? 'num ' : '') + (c.wrap ? 'wrap ' : '') + (c.cls ? c.cls(x) : '') + '">' + (c.html ? c.html(x) : esc(c.fn ? c.fn(x) : x.d[c.f])) + '</td>').join('') + '</tr>';
     if (opt.sub) { const s = opt.sub(x); if (s) tr += '<tr class="sub"><td></td><td colspan="' + (cols.length - 1) + '">' + esc(s) + '</td></tr>'; }
@@ -2988,14 +3022,33 @@ function vName(x) { const c = ((x.r.code || {}).coding || []).find(c => VABBR[c.
 /* ---------------- problems / meds ---------------- */
 function renderProblems() {
   const all = items('problem'); const v = ui.probView;
-  const rows = all.filter(x => v === 'both' || (v === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).sort(byDateDesc);
+  const inView = x => v === 'both' || (v === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status));
+  const groups = E.problemGroups(all.map(x => x.r));                              // groups are made from every problem, so a problem keeps its unified name when the view changes
+  const grp = x => groups.get(x.r) || { id: x.r.id, label: x.d.name, size: 1 };
+  const sortBy = ui.probSort = ui.probSort || 'problem', mult = ui.probDir === 'asc' ? 1 : -1;
+  const dateCmp = (a, b) => { const x = sortKey(a.d.date), y = sortKey(b.d.date); if (!x || !y) return (!x - !y); return (x < y ? -1 : x > y ? 1 : 0) * mult; };      // undated problems last either way
+  const groupCmp = (a, b) => grp(a).label.localeCompare(grp(b).label, undefined, { sensitivity: 'base' }) || (grp(a).id < grp(b).id ? -1 : grp(a).id > grp(b).id ? 1 : 0);
+  const nameCmp = (a, b) => (a.d.name || '').localeCompare(b.d.name || '');
+  const rows = all.filter(inView).sort(sortBy === 'date' ? (a, b) => dateCmp(a, b) || groupCmp(a, b) || nameCmp(a, b) : (a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b));
+  const starts = new Set(); if (sortBy === 'problem') rows.forEach((x, i) => { if (!i || grp(rows[i - 1]).id !== grp(x).id) starts.add(x); });
+  const reset = () => { if (views.prob) views.prob.sort = null; };                  // a header click sorts one column on its own; choosing a sort order here goes back to the two-level order
   on('[data-pv]', 'click', e => { ui.probView = e.currentTarget.dataset.pv; render(); });
+  on('[data-ps]', 'click', e => { ui.probSort = e.currentTarget.dataset.ps; reset(); render(); });
+  on('[data-pd]', 'click', e => { ui.probDir = e.currentTarget.dataset.pd; reset(); render(); });
   const opt = [['active', 'Active'], ['inactive', 'Inactive / Resolved'], ['both', 'Both active and inactive']];
-  return '<div class="split"><div class="left" style="flex-basis:200px"><div class="lbl">View options</div><div class="box sunken"><ul class="list">' + opt.map(([k, t]) => '<li tabindex="0" data-pv="' + k + '" class="' + (v === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length + '</span></li>').join('') + '</ul></div></div>' +
+  const li = (attr, k, cur, t, n) => '<li tabindex="0" ' + attr + '="' + k + '" class="' + (cur === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + (n == null ? '' : n) + '</span></li>';
+  const cols = [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Problem (as recorded)', f: 'name', wrap: true },
+    { h: 'Unified Problem', html: x => esc(grp(x).label) + (starts.has(x) && grp(x).size > 1 ? ' <small style="color:var(--muted)">(' + grp(x).size + ' records)</small>' : ''), wrap: true, nosort: true },
+    { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date), nosort: true }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) },
+    { h: 'Code Type', html: x => x.d.codes.map(c => esc(c.label)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].label : '' }, { h: 'Code', html: x => x.d.codes.map(c => esc(c.code)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].code : '' },
+    { h: 'Endorsed / Recorded By', fn: x => x.d.provider || '', wrap: true }, { h: 'Institution', fn: x => x.d.institution || '', wrap: true },
+    { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }].map(c => Object.assign(c, { cls: x => starts.has(x) ? 'gs' : '' }));
+  return '<div class="split"><div class="left" style="flex-basis:210px"><div class="lbl">View options</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + opt.map(([k, t]) => li('data-pv', k, v, t, all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length)).join('') + '</ul></div>' +
+    '<div class="lbl">Sort by</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-ps', 'problem', sortBy, 'Unified problem, then date') + li('data-ps', 'date', sortBy, 'Date, then unified problem') + '</ul></div>' +
+    '<div class="lbl">Date order</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-pd', 'desc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Newest first') + li('data-pd', 'asc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Oldest first') + '</ul></div>' +
+    '<div class="plain">Similar problems share a code, an ICD category (for example E11.9 and E11.65), or the same words. They are grouped for sorting only; nothing is merged, so you can decide whether records are the same problem.</div></div>' +
     '<div class="right"><div class="lbl">' + opt.find(o => o[0] === v)[1] + ' Problems <small>(' + rows.length + ') — double-click a row for detail and source</small></div><div class="box sunken">' +
-    listView('prob', [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Description', f: 'name', wrap: true }, { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) }, { h: 'Code Type', html: x => x.d.codes.map(c => esc(c.label)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].label : '' }, { h: 'Code', html: x => x.d.codes.map(c => esc(c.code)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].code : '' },
-      { h: 'Endorsed / Recorded By', fn: x => x.d.provider || '', wrap: true }, { h: 'Institution', fn: x => x.d.institution || '', wrap: true },
-      { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], rows) + '</div></div></div>';
+    listView('prob', cols, rows) + '</div></div></div>';
 }
 const MED_EXPIRED = /^(completed|stopped|cancelled|expired|entered-in-error|not-taken|discontinued|inactive)$/;
 const medExpired = x => MED_EXPIRED.test(x.d.status || '') || !!(x.d.end && Date.parse(x.d.end) < Date.now() && x.r.resourceType === 'MedicationRequest' && x.d.status !== 'active');

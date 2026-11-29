@@ -87,3 +87,31 @@ test('degrees are recognised before or after the name, and ambiguous words are l
   assert.deepEqual(S('Dr. Amy Chen'), { name: 'Dr. Amy Chen', degrees: [] }, 'a title is not a degree');
   assert.equal(E.providerText({ name: 'Chen, Amy', degree: 'MD', specialty: '', org: 'Riverside' }), 'Chen, Amy MD - Riverside');
 });
+
+/* ---------------- unified problems (grouping for sorting; nothing is merged) ---------------- */
+const prob = (id, text, coding, date) => cond(id, coding, { code: { text, coding }, recordedDate: date });
+const ICD = (c, sys) => ({ system: sys || 'http://hl7.org/fhir/sid/icd-10-cm', code: c });
+test('similar problems are grouped for sorting but every record is kept', async () => {
+  await load(
+    prob('a', 'Type 2 diabetes mellitus', [{ system: 'http://snomed.info/sct', code: '44054006' }, ICD('E11.9')], '2024-01-10'),
+    prob('b', 'Diabetes mellitus type 2', [ICD('E11.65')], '2025-03-02'),              // same ICD category E11
+    prob('c', 'DM2', [{ system: 'http://snomed.info/sct', code: '44054006' }], '2023-06-01'),         // same SNOMED code as a
+    prob('d', 'Essential hypertension', [ICD('I10')], '2024-02-02'),
+    prob('e', 'Hypertension, essential', [], '2022-02-02'),                            // same words, no code
+    prob('f', 'Asthma', [ICD('J45.909')], '2024-05-05'));
+  const rows = H.ofKind('problem'); assert.equal(rows.length, 6, 'nothing is merged');
+  const g = E.problemGroups(rows.map(x => x.r)); const lab = n => g.get(rows.find(x => x.d.name === n).r);
+  assert.equal(lab('Type 2 diabetes mellitus').id, lab('Diabetes mellitus type 2').id); assert.equal(lab('DM2').id, lab('Type 2 diabetes mellitus').id);
+  assert.equal(lab('Essential hypertension').id, lab('Hypertension, essential').id);
+  assert.notEqual(lab('Asthma').id, lab('Essential hypertension').id); assert.notEqual(lab('Asthma').id, lab('DM2').id);
+  assert.equal(lab('DM2').size, 3); assert.equal(lab('Asthma').size, 1);
+  assert.equal(lab('DM2').label, 'Diabetes mellitus type 2', 'most common name; ties go to the name with most words, then alphabetical, so an abbreviation like DM2 is not the label');
+  assert.equal(lab('Essential hypertension').label, 'Essential hypertension');
+});
+
+test('the grouping compares exact codes for symptom, injury and status chapters, and tells apart different systems of the same number', async () => {
+  await load(prob('a', 'Personal history of nicotine dependence', [ICD('Z87.891')], '2024-01-01'), prob('b', 'Personal history of urinary infection', [ICD('Z87.440')], '2024-01-02'),
+    prob('c', 'Cough', [ICD('R05.9')], '2024-01-03'), prob('d', 'Rash', [ICD('R21')], '2024-01-04'), prob('e', 'Local code 250', [{ system: 'http://example.org/local', code: '250' }], '2024-01-05'), prob('f', 'Diabetes with complications', [ICD('250.00', 'http://hl7.org/fhir/sid/icd-9-cm')], '2024-01-06'));
+  const rows = H.ofKind('problem'); const g = E.problemGroups(rows.map(x => x.r)); const ids = new Set(rows.map(x => g.get(x.r).id));
+  assert.equal(ids.size, 6, 'each of these is its own group');
+});
