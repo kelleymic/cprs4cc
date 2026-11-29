@@ -6,7 +6,7 @@
    Single deliberate look (CPRS has no dark theme), so every color is set explicitly. */
 :root {
   --face: #d4d0c8; --hilite: #ffffff; --shadow: #808080; --dark: #404040; --well: #ffffff; --ink: #000000;
-  --sel: #0a246a; --sel-ink: #ffffff; --title-a: #0a246a; --title-b: #a6caf0; --abn: #b00000; --info: #ffffe1; --muted: #555555; --link: #0000c0;
+  --phdr: #a9bfd9; --sel: #0a246a; --sel-ink: #ffffff; --title-a: #0a246a; --title-b: #a6caf0; --abn: #b00000; --info: #ffffe1; --muted: #555555; --link: #0000c0;
   --ui: Tahoma, "MS Sans Serif", "Segoe UI", Verdana, Arial, sans-serif; --mono: "Courier New", Courier, "Liberation Mono", monospace;
   color-scheme: light;
 }
@@ -49,15 +49,22 @@ button[disabled] { color: var(--shadow); text-shadow: 1px 1px 0 var(--hilite); c
 .status { display: flex; gap: 2px; padding: 2px; flex: none; }
 .status > div { padding: 2px 6px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status .sample { flex: 0 0 auto; background: var(--info); }
-/* Cover Sheet: three independent columns; each panel's height follows how many rows it holds (--w), and long lists scroll inside their panel */
-.grid3 { display: grid; gap: 3px; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); overflow: auto; }
-.grid3 > .col { display: flex; flex-direction: column; gap: 3px; min-height: 0; min-width: 0; }
-.panel { display: flex; flex-direction: column; min-height: 62px; min-width: 0; flex: var(--w, 4) 1 0; }
-.panel.compact { flex: 0 0 auto; min-height: 0; }
-.panel.compact > .pb { flex: none; }
-.panel > .ph { flex: none; padding: 2px 4px; font-weight: bold; display: flex; justify-content: space-between; gap: 6px; }
-.panel > .ph small { font-weight: normal; color: var(--muted); }
-.panel > .pb { flex: 1 1 0; min-height: 0; overflow: auto; }
+/* Cover Sheet follows the CPRS arrangement: row 1 has four panels, rows 2 and 3 have three, in three equal-height rows (12-column grid) */
+.grid3 { display: grid; gap: 4px; flex: 1; min-height: 0; padding: 3px; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
+.grid3 > .panel { grid-column: span 4; }
+.grid3 > .panel.q { grid-column: span 3; }
+.panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; border: 1px solid; border-color: var(--shadow) var(--hilite) var(--hilite) var(--shadow); background: var(--well); }
+.panel > .ph { flex: none; padding: 3px 6px; font-weight: bold; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; background: var(--phdr); border-bottom: 1px solid var(--shadow); }
+.panel > .ph small { font-weight: normal; color: var(--muted); font-size: 10px; }
+.panel > .pb { flex: 1 1 0; min-height: 0; overflow: auto; background: var(--well); }
+.panel.blank { background: var(--face); }
+.pb .ch, .pb .cr { display: grid; gap: 8px; padding: 1px 6px; white-space: nowrap; }
+.pb .ch { font-weight: bold; position: sticky; top: 0; background: var(--well); border-bottom: 1px solid #e0e0e0; z-index: 1; }
+.pb .cr { cursor: default; }
+.pb .cr:hover { background: #eef3ff; }
+.pb .cr > span, .pb .ch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pb .cr > .r, .pb .ch > .r { text-align: right; }
+.pb .cr > .m { color: var(--muted); }
 .split { display: flex; gap: 3px; flex: 1; min-height: 0; }
 .split > .left { flex: 0 0 300px; display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 2px; }
 .split > .right { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 2px; }
@@ -134,11 +141,10 @@ textarea.out { width: 100%; height: 260px; font: 11px var(--mono); box-sizing: b
 .vtab { display: flex; flex-direction: column; }
 @media (max-width: 760px) {
   #app { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-  .grid3 { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
-  .grid3 > .col { display: contents; }
-  .grid3 .panel { flex: none; min-height: 0; }
+  .grid3 { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: max-content; overflow: auto; }
+  .grid3 > .panel, .grid3 > .panel.q { grid-column: 1 / -1; flex: none; }
   .grid3 .panel > .pb { flex: none; height: 150px; }
-  .grid3 .panel.compact > .pb { height: auto; }
+  .grid3 .panel.blank { display: none; }
   .split { flex-direction: column; overflow: auto; }
   .split > .left { flex: 0 0 auto; max-height: 42vh; }
   .split > .right { flex: 1 0 320px; }
@@ -2674,14 +2680,22 @@ function bind(root) { while (binders.length) { const [sel, ev, f] = binders.shif
 const on = (sel, ev, f) => binders.push([sel, ev, f]);
 
 /* ---------------- cover sheet ---------------- */
-function panel(title, inner, note, n, compact) { const w = n ? Math.min(Math.max(n, 2), 8) + 1.5 : 1; return '<div class="panel' + (compact ? ' compact' : '') + '" style="--w:' + w + '"><div class="ph"><span>' + esc(title) + '</span>' + (note ? '<small>' + esc(note) + '</small>' : '') + '</div><div class="pb sunken">' + inner + '</div></div>'; }
+function panel(title, inner, note, quarter) { return '<div class="panel' + (quarter ? ' q' : '') + '"><div class="ph"><span>' + title + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</div><div class="pb">' + inner + '</div></div>'; }
+/* a table-like list for a cover panel: cols = [{ h: heading, fn: x => text, w: grid width, r: right-aligned, html: fn returns markup, m: muted }] */
+function cpTable(id, rows, cols, empty) {
+  if (!rows.length) return '<div class="empty">' + empty + '</div>';
+  const g = 'grid-template-columns:' + cols.map(c => c.w || '1fr').join(' ');
+  const cell = (c, x) => '<span class="' + (c.r ? 'r ' : '') + (c.m ? 'm' : '') + '">' + (c.html ? c.fn(x) : esc(c.fn(x))) + '</span>';
+  return '<div class="ch" style="' + g + '">' + cols.map(c => '<span class="' + (c.r ? 'r' : '') + '">' + esc(c.h) + '</span>').join('') + '</div>' +
+    '<div data-list="' + id + '" title="Double-click a row for detail and source">' + rows.map((x, i) => '<div class="cr" data-i="' + i + '" tabindex="0" style="' + g + '">' + cols.map(c => cell(c, x)).join('') + '</div>').join('') + '</div>';
+}
 function liList(id, rows, left, right) {
   if (!rows.length) return '<div class="empty">No data found.</div>';
   return '<ul class="list" data-list="' + id + '" title="Double-click a row for detail and source">' + rows.map((x, i) => '<li data-i="' + i + '" tabindex="0"><span title="' + esc(left(x)) + '">' + esc(left(x)) + '</span><span>' + esc(right(x)) + '</span></li>').join('') + '</ul>';
 }
 const lists = {};
 function regList(id, rows) { lists[id] = rows; }
-document.addEventListener('dblclick', e => { const li = e.target.closest('ul.list li[data-i]'); if (li) { const id = li.parentElement.dataset.list; const x = lists[id] && lists[id][+li.dataset.i]; if (x && x.r) detail(x.r); } });
+document.addEventListener('dblclick', e => { const li = e.target.closest('ul.list li[data-i], .cr[data-i]'); if (li) { const id = li.parentElement.dataset.list; const x = lists[id] && lists[id][+li.dataset.i]; if (x && x.r) detail(x.r); } });
 document.addEventListener('keydown', e => { if (e.key === 'Enter') { const li = e.target.closest && e.target.closest('ul.list li[data-i]'); if (li) { const x = lists[li.parentElement.dataset.list][+li.dataset.i]; if (x && x.r) detail(x.r); } } });
 function latestByName(list) { const m = new Map(); for (const x of list.sort(byDateDesc)) { const k = x.d.name.toUpperCase(); if (!m.has(k)) m.set(k, x); } return [...m.values()]; }
 function renderCover() {
@@ -2692,21 +2706,23 @@ function renderCover() {
   const vit = latestByName(items('vital'));
   const fsr = funcSeries(); const fsl = [...fsr.entries()].filter(([k]) => k !== 'other').map(([k, l]) => l[0]);
   const visits = items(['enc', 'appt']).sort(byDateDesc);
-  regList('cp', probs); regList('ca', alls); regList('cm', meds); regList('ci', imms); regList('cl', labDates); regList('cv', vit); regList('ce', visits);
-  const files = filesOf(ui.pt);
-  const col1 = panel('Active Problems', liList('cp', probs, x => x.d.name, x => fmtDT(x.d.date, true)), probs.length + '', probs.length) +
-    panel('Allergies / Adverse Reactions', liList('ca', alls, x => x.d.name + (x.d.reaction ? ' (' + x.d.reaction + ')' : ''), x => x.d.severity || ''), alls.length + '', alls.length) +
-    panel('Postings', alls.length ? '<ul class="list"><li><span>Allergies</span><span>A</span></li></ul>' : '<div class="empty">No postings found.</div>', null, 0, true) +
-    panel('Appointments / Visits / Admissions', liList('ce', visits, x => fmtDT(x.d.date) + '  ' + x.d.name, x => x.d.status || ''), visits.length + '', visits.length);
-  const col2 = panel('Active Medications', liList('cm', meds, x => x.d.name, x => x.d.status || ''), meds.length + '', meds.length) +
-    panel('Immunizations', liList('ci', imms, x => x.d.name, x => fmtDT(x.d.date, true)), imms.length + '', imms.length) +
-    panel('Data Sources', files.length ? '<ul class="list">' + files.map(f => '<li><span>' + esc(shortFile(f.name)) + '</span><span>' + esc(f.format) + '</span></li>').join('') + '</ul>' : '<div class="empty">—</div>', null, files.length);
-  const col3 = panel('Recent Lab Results', liList('cl', labDates.slice(0, 40), g => fmtDT(g.d.date) + '  ' + (g.n > 2 ? g.n + ' tests' : g.names.join(', ')), g => g.ab ? g.ab + ' abnormal' : ''), 'double-click to view', labDates.length) +
-    panel('Vitals', vit.length ? '<ul class="list">' + vit.map(x => '<li><span>' + esc(vName(x)) + ' ' + graphBtn(x, x.d.value + ' ' + ud(x.d.unit)) + '</span><span>' + esc(fmtDT(x.d.date)) + '</span></li>').join('') + '</ul>' : '<div class="empty">No data found.</div>', 'click a value to graph', vit.length) +
-    panel('Functional Status', fsl.length ? '<ul class="list">' + fsl.map(x => '<li><span>' + esc(E.funcScales[x.d.scale].short) + ' ' + graphBtn(x, scoreText(x)) + '</span><span>' + esc(fmtDT(x.d.date)) + '</span></li>').join('') + '</ul>' : '<div class="empty">No data found.</div>', 'click a score to graph', fsl.length);
-  return '<div class="grid3"><div class="col">' + col1 + '</div><div class="col">' + col2 + '</div><div class="col">' + col3 + '</div></div>';
+  regList('cp', probs); regList('ca', alls); regList('cm', meds); regList('ci', imms); regList('cl', labDates); regList('cv', vit); regList('ce', visits); regList('cf', fsl);
+  const postings = alls.length ? [{ name: 'Allergies / Adverse Reactions', code: 'A', date: alls.map(x => x.d.date || '').sort().pop() || '' }] : [];
+  const dt = x => fmtDT(x.d.date, true);
+  return '<div class="grid3">' +
+    panel('Active Problems', cpTable('cp', probs, [{ h: 'Problem List', fn: x => x.d.name }, { h: 'Onset', fn: dt, w: '78px', r: true, m: true }], 'No problems found.'), probs.length + '', true) +
+    panel('Allergies / Adverse Reactions', cpTable('ca', alls, [{ h: 'Agent', fn: x => x.d.name + (x.d.reaction ? ' (' + x.d.reaction + ')' : '') }, { h: 'Severity', fn: x => x.d.severity || '', w: '70px', m: true }], 'No allergies found.'), alls.length + '', true) +
+    panel('Recent Immunizations', cpTable('ci', imms, [{ h: 'Immunization', fn: x => x.d.name }, { h: 'Date', fn: dt, w: '78px', r: true, m: true }], 'No immunizations found.'), imms.length + '', true) +
+    panel('Postings', cpTable('cw', postings, [{ h: 'Posting', fn: x => x.code + '  ' + x.name }, { h: 'Date', fn: x => x.date ? fmtDT(x.date, true) : '', w: '78px', r: true, m: true }], 'No patient postings found.'), null, true) +
+    panel('Active Medications', cpTable('cm', meds, [{ h: 'Medication', fn: x => x.d.name }, { h: 'Status', fn: x => x.d.status || '', w: '70px', m: true }], 'No active medications found.'), meds.length + '') +
+    panel('Functional Status', cpTable('cf', fsl, [{ h: 'Scale', fn: x => E.funcScales[x.d.scale].short }, { h: 'Score', fn: x => graphBtn(x, scoreText(x)), html: true, w: '56px' }, { h: 'Date Taken', fn: x => fmtDT(x.d.date), w: '112px', r: true, m: true }], 'No functional status found.'), 'click a score to graph') +
+    '<div class="panel blank" aria-hidden="true"></div>' +                                   // reserved for a future panel (the CPRS Women's Health slot)
+    panel('Recent Lab Results', cpTable('cl', labDates.slice(0, 40), [{ h: 'Collected', fn: g => fmtDT(g.d.date), w: '112px' }, { h: 'Tests', fn: g => g.n > 2 ? g.n + ' tests' : g.names.join(', ') }, { h: '', fn: g => g.ab ? g.ab + ' abn' : '', w: '48px', r: true, m: true }], 'No lab results found.'), 'double-click to view') +
+    panel('Vitals', cpTable('cv', vit, [{ h: 'Vital', fn: x => vName(x), w: '48px' }, { h: 'Value', fn: x => graphBtn(x, x.d.value + ' ' + ud(x.d.unit)), html: true }, { h: 'Date Taken', fn: x => fmtDT(x.d.date), w: '112px', r: true, m: true }], 'No vitals found.'), 'click a value to graph') +
+    panel('Appointments/Visits/Admissions', cpTable('ce', visits, [{ h: 'Date/Time', fn: x => fmtDT(x.d.date), w: '112px' }, { h: 'Visit', fn: x => x.d.name }, { h: 'Status', fn: x => x.d.status || '', w: '64px', m: true }], 'No appointments or visits found.'), visits.length + '') +
+    '</div>';
 }
-document.addEventListener('dblclick', e => { const li = e.target.closest('ul[data-list=cl] li'); if (li) { const g = lists.cl[+li.dataset.i]; ui.labView = 'recent'; ui.labKey = g.k; switchTab('labs'); } }, true);
+document.addEventListener('dblclick', e => { const li = e.target.closest('[data-list=cl] [data-i]'); if (li) { const g = lists.cl[+li.dataset.i]; ui.labView = 'recent'; ui.labKey = g.k; switchTab('labs'); } }, true);
 const VABBR = { '85354-9': 'BP', '8867-4': 'P', '9279-1': 'R', '8310-5': 'T', '59408-5': 'POx', '2708-6': 'POx', '29463-7': 'WT', '8302-2': 'HT', '39156-5': 'BMI', '72514-3': 'PN', '55284-4': 'BP' };
 function vName(x) { const c = ((x.r.code || {}).coding || []).find(c => VABBR[c.code]); return c ? VABBR[c.code] : x.d.name; }
 
@@ -2934,7 +2950,7 @@ const posts = []; const post = f => posts.push(f);
 function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x || 1))); const n = x / p; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p; }
 
 /* ---------------- reports ---------------- */
-const RPTS = [['imaging', 'Imaging (radiology reports)'], ['vitals', 'Vital Signs'], ['procs', 'Procedures'], ['imms', 'Immunizations'], ['visits', 'Encounters / Visits'], ['appts', 'Appointments'], ['surveys', 'Surveys & Social History'], ['files', 'Imported Source Files']];
+const RPTS = [['imaging', 'Imaging (radiology reports)'], ['vitals', 'Vital Signs'], ['procs', 'Procedures'], ['imms', 'Immunizations'], ['visits', 'Encounters / Visits'], ['appts', 'Appointments'], ['surveys', 'Surveys & Social History'], ['files', 'Data Sources (imported files)']];
 function renderReports() {
   on('[data-rv]', 'click', e => { ui.rptView = e.currentTarget.dataset.rv; render(); });
   const left = '<div class="left" style="flex-basis:220px"><div class="lbl">Available Reports</div><div class="box sunken"><ul class="list">' + RPTS.map(([k, t]) => '<li tabindex="0" data-rv="' + k + '" class="' + (ui.rptView === k ? 'sel' : '') + '"><span>' + t + '</span><span></span></li>').join('') + '</ul></div></div>';
