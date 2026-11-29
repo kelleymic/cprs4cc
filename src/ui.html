@@ -55,7 +55,6 @@ button[disabled] { color: var(--shadow); text-shadow: 1px 1px 0 var(--hilite); c
 .panel > .ph { flex: none; padding: 3px 6px; font-weight: bold; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; background: var(--phdr); border-bottom: 1px solid var(--shadow); }
 .panel > .ph small { font-weight: normal; color: var(--muted); font-size: 10px; }
 .panel > .pb { flex: 1 1 0; min-height: 0; overflow: auto; background: var(--well); }
-.panel.blank { background: var(--face); }
 .pb .ch, .pb .cr { display: grid; gap: 8px; padding: 1px 6px; white-space: nowrap; }
 .pb .ch { font-weight: bold; position: sticky; top: 0; background: var(--well); border-bottom: 1px solid #e0e0e0; z-index: 1; }
 .pb .cr { cursor: default; }
@@ -142,7 +141,7 @@ textarea.out { width: 100%; height: 260px; font: 11px var(--mono); box-sizing: b
   .grid3 { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: max-content; overflow: auto; }
   .grid3 > .panel, .grid3 > .panel.q { grid-column: 1 / -1; flex: none; }
   .grid3 .panel > .pb { flex: none; height: 150px; }
-  .grid3 .panel.blank { display: none; }
+  .grid3 .panel.reserved { display: none; }
   .split { flex-direction: column; overflow: auto; }
   .split > .left { flex: 0 0 auto; max-height: 42vh; }
   .split > .right { flex: 1 0 320px; }
@@ -255,7 +254,7 @@ function detail(r) {
 const MENUS = [
   ['File', [['Select New Patient…', selectPatient], ['Add New Patient…', newPatientDialog], ['Import External Records…', importDialog], ['Load Sample Records…', samplesDialog], '-', ['Export Structured Data (FHIR)…', exportDialog], '-', ['Source Files / Import Log…', sourcesDialog], ['Clear All Imported Data…', clearDialog]]],
   ['Edit', [['Find in Notes…', () => { switchTab('notes'); setTimeout(() => { const s = $('#docq'); if (s) s.focus(); }, 0); }]]],
-  ['View', [['Cover Sheet', () => switchTab('cover')], ['Problem List', () => switchTab('problems')], ['Medications', () => switchTab('meds')], ['Progress Notes', () => switchTab('notes')], ['Consults', () => switchTab('consults')], ['Discharge Summaries', () => switchTab('dcsumm')], ['Laboratory', () => switchTab('labs')], ['Functional Status', () => switchTab('func')], ['Reports', () => switchTab('reports')], ['External Unstructured Data', () => switchTab('ext')]]],
+  ['View', [['Cover Sheet', () => switchTab('cover')], ['Problem List', () => switchTab('problems')], ['Medications', () => switchTab('meds')], ['Orders', () => switchTab('orders')], ['Progress Notes', () => switchTab('notes')], ['Consults', () => switchTab('consults')], ['Surgery', () => switchTab('surgery')], ['Discharge Summaries', () => switchTab('dcsumm')], ['Laboratory', () => switchTab('labs')], ['Functional Status', () => switchTab('func')], ['Reports', () => switchTab('reports')], ['External Unstructured Data', () => switchTab('ext')]]],
   ['Tools', [['Claude Extraction Settings…', () => claudeSettingsDialog()], ['Graph a Lab Test…', () => { ui.labView = 'graph'; switchTab('labs'); }], ['Vital Signs Flowsheet', () => { ui.rptView = 'vitals'; switchTab('reports'); }]]],
   ['Help', [['Data Formats (why FHIR R4)…', helpDialog], ['LOINC Mapping Table…', loincDialog], ['About CPRS4CC…', aboutDialog]]],
 ];
@@ -292,7 +291,7 @@ function renderBanner() {
 }
 
 /* ---------------- tabs ---------------- */
-const TABS = [['cover', 'Cover Sheet'], ['problems', 'Problems'], ['meds', 'Meds'], ['notes', 'Notes'], ['consults', 'Consults'], ['dcsumm', 'D/C Summ'], ['labs', 'Labs'], ['func', 'Function'], ['reports', 'Reports'], ['ext', 'Ext Data']];
+const TABS = [['cover', 'Cover Sheet'], ['problems', 'Problems'], ['meds', 'Meds'], ['orders', 'Orders'], ['notes', 'Notes'], ['consults', 'Consults'], ['surgery', 'Surgery'], ['dcsumm', 'D/C Summ'], ['labs', 'Labs'], ['func', 'Function'], ['reports', 'Reports'], ['ext', 'Ext Data']];
 function renderTabs() { $('#tabs').innerHTML = TABS.map(([k, t]) => '<button role="tab" aria-selected="' + (ui.tab === k) + '" data-tab="' + k + '">' + t + '</button>').join(''); }
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) switchTab(b.dataset.tab); });
 function switchTab(t) { ui.tab = t; try { localStorage.setItem('cprs4cc.tab', t); } catch (e) { } render(); }
@@ -301,7 +300,7 @@ function render() {
   renderBanner(); renderTabs();
   const pg = $('#page');
   if (!PT()) { pg.innerHTML = '<div class="sunken plain" style="flex:1"><div class="empty">No patient is selected. Use <b>File › Import External Records…</b> to bring in FHIR, C-CDA, HL7 v2, PDF or text records, or <b>File › Load Sample Records…</b>.</div></div>'; return; }
-  const fn = { cover: renderCover, problems: renderProblems, meds: renderMeds, notes: () => renderDocs('notes'), consults: () => renderDocs('consults'), dcsumm: () => renderDocs('dcsumm'), labs: renderLabs, func: renderFunc, reports: renderReports, ext: renderExt }[ui.tab];
+  const fn = { cover: renderCover, problems: renderProblems, meds: renderMeds, orders: renderOrders, surgery: () => renderPending('surgery'), notes: () => renderDocs('notes'), consults: () => renderDocs('consults'), dcsumm: () => renderDocs('dcsumm'), labs: renderLabs, func: renderFunc, reports: renderReports, ext: renderExt }[ui.tab];
   const scroll = {}; pg.querySelectorAll('.box,.pb').forEach((b, i) => scroll[i] = b.scrollTop);
   pg.innerHTML = fn(); bind(pg); while (posts.length) posts.shift()();
   pg.querySelectorAll('.box,.pb').forEach((b, i) => { if (scroll[i]) b.scrollTop = scroll[i]; });
@@ -311,7 +310,7 @@ function bind(root) { while (binders.length) { const [sel, ev, f] = binders.shif
 const on = (sel, ev, f) => binders.push([sel, ev, f]);
 
 /* ---------------- cover sheet ---------------- */
-function panel(title, inner, note, quarter) { return '<div class="panel' + (quarter ? ' q' : '') + '"><div class="ph"><span>' + title + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</div><div class="pb">' + inner + '</div></div>'; }
+function panel(title, inner, note, quarter, cls) { return '<div class="panel' + (quarter ? ' q' : '') + (cls ? ' ' + cls : '') + '"><div class="ph"><span>' + title + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</div><div class="pb">' + inner + '</div></div>'; }
 /* a table-like list for a cover panel: cols = [{ h: heading, fn: x => text, w: grid width, r: right-aligned, html: fn returns markup, m: muted }] */
 function cpTable(id, rows, cols, empty) {
   if (!rows.length) return '<div class="empty">' + empty + '</div>';
@@ -333,7 +332,8 @@ function renderCover() {
   const probs = items('problem').filter(x => !/^(resolved|inactive|refuted|remission)$/.test(x.d.status)).sort(byDateDesc);
   const alls = items('allergy'); const meds = items('med').filter(x => !/completed|stopped|cancelled|entered-in-error|not-taken/.test(x.d.status)).sort(byDateDesc);
   const imms = items('imm').sort(byDateDesc);
-  const labs = items('lab').sort(byDateDesc); const labDates = []; for (const x of labs) { const k = (x.d.date || '').slice(0, 16); if (!labDates.length || labDates[labDates.length - 1].k !== k) labDates.push({ k, r: x.r, d: x.d, n: 1, ab: x.d.flag ? 1 : 0, names: [x.d.name] }); else { const g = labDates[labDates.length - 1]; g.n++; if (x.d.flag) g.ab++; g.names.push(x.d.name); } }
+  const labDates = []; for (const g of labGroups()) { let c = labDates.find(y => y.k === g.k); if (!c) { c = { k: g.k, r: g.rows[0].r, d: g.rows[0].d, n: 0, ab: 0, names: [] }; labDates.push(c); }
+    c.n += g.rows.length; c.ab += g.rows.filter(x => x.d.flag).length; c.names.push(/^Other/.test(g.panel) ? g.rows.map(x => x.d.name).join(', ') : g.panel); }
   const vit = latestByName(items('vital'));
   const fsr = funcSeries(); const fsl = [...fsr.entries()].filter(([k]) => k !== 'other').map(([k, l]) => l[0]);
   const visits = items(['enc', 'appt']).sort(byDateDesc);
@@ -347,8 +347,8 @@ function renderCover() {
     panel('Postings', cpTable('cw', postings, [{ h: 'Posting', fn: x => x.code + '  ' + x.name }, { h: 'Date', fn: x => x.date ? fmtDT(x.date, true) : '', w: '78px', r: true, m: true }], 'No patient postings found.'), null, true) +
     panel('Active Medications', cpTable('cm', meds, [{ h: 'Medication', fn: x => x.d.name }, { h: 'Status', fn: x => x.d.status || '', w: '70px', m: true }], 'No active medications found.'), meds.length + '') +
     panel('Functional Status', cpTable('cf', fsl, [{ h: 'Scale', fn: x => E.funcScales[x.d.scale].short }, { h: 'Score', fn: x => graphBtn(x, scoreText(x)), html: true, w: '56px' }, { h: 'Date Taken', fn: x => fmtDT(x.d.date), w: '112px', r: true, m: true }], 'No functional status found.'), 'click a score to graph') +
-    '<div class="panel blank" aria-hidden="true"></div>' +                                   // reserved for a future panel (the CPRS Women's Health slot)
-    panel('Recent Lab Results', cpTable('cl', labDates.slice(0, 40), [{ h: 'Collected', fn: g => fmtDT(g.d.date), w: '112px' }, { h: 'Tests', fn: g => g.n > 2 ? g.n + ' tests' : g.names.join(', ') }, { h: '', fn: g => g.ab ? g.ab + ' abn' : '', w: '48px', r: true, m: true }], 'No lab results found.'), 'double-click to view') +
+    panel('Reserved', '', null, false, 'reserved') +                                   // reserved for a future panel (the CPRS Women's Health slot)
+    panel('Recent Lab Results', cpTable('cl', labDates.slice(0, 40), [{ h: 'Collected', fn: g => fmtDT(g.d.date), w: '112px' }, { h: 'Tests', fn: g => g.names.join(', ') }, { h: '', fn: g => g.ab ? g.ab + ' abn' : '', w: '48px', r: true, m: true }], 'No lab results found.'), 'double-click to view') +
     panel('Vitals', cpTable('cv', vit, [{ h: 'Vital', fn: x => vName(x), w: '48px' }, { h: 'Value', fn: x => graphBtn(x, x.d.value + ' ' + ud(x.d.unit)), html: true }, { h: 'Date Taken', fn: x => fmtDT(x.d.date), w: '112px', r: true, m: true }], 'No vitals found.'), 'click a value to graph') +
     panel('Appointments/Visits/Admissions', cpTable('ce', visits, [{ h: 'Date/Time', fn: x => fmtDT(x.d.date), w: '112px' }, { h: 'Visit', fn: x => x.d.name }, { h: 'Status', fn: x => x.d.status || '', w: '64px', m: true }], 'No appointments or visits found.'), visits.length + '') +
     '</div>';
@@ -367,12 +367,47 @@ function renderProblems() {
     '<div class="right"><div class="lbl">' + opt.find(o => o[0] === v)[1] + ' Problems <small>(' + rows.length + ') — double-click a row for detail and source</small></div><div class="box sunken">' +
     listView('prob', [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Description', f: 'name', wrap: true }, { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) }, { h: 'Code', fn: x => x.d.code && x.d.code.code ? x.d.code.code : '' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], rows) + '</div></div></div>';
 }
-function renderMeds() {
-  const all = items('med').sort(byDateDesc);
-  const cols = [{ h: 'Medication', f: 'name', wrap: true }, { h: 'Sig / Instructions', f: 'sig', wrap: true }, { h: 'Start / Ordered', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Stop', fn: x => fmtDT(x.d.end, true) }, { h: 'Status', f: 'status' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }];
-  const orders = all.filter(x => x.r.resourceType === 'MedicationRequest'), stmts = all.filter(x => x.r.resourceType === 'MedicationStatement');
-  return '<div class="lbl">Outpatient Medications <small>(prescriptions / orders from external records: ' + orders.length + ')</small></div><div class="box sunken">' + listView('medo', cols, orders, { sub: x => x.d.comments }) + '</div>' +
+const MED_EXPIRED = /^(completed|stopped|cancelled|expired|entered-in-error|not-taken|discontinued|inactive)$/;
+const medExpired = x => MED_EXPIRED.test(x.d.status || '') || !!(x.d.end && Date.parse(x.d.end) < Date.now() && x.r.resourceType === 'MedicationRequest' && x.d.status !== 'active');
+function renderMeds() {                                                      // the medication list: the complete prescription (sig, quantity, refills, dates); prescriber and pharmacist are on the Orders tab
+  const all = items('med').sort(byDateDesc); const f = ui.medFilter = ui.medFilter || 'all';
+  on('[data-mf]', 'click', e => { ui.medFilter = e.currentTarget.dataset.mf; render(); });
+  const nAct = all.filter(x => !medExpired(x)).length, nExp = all.length - nAct;
+  const shown = all.filter(x => f === 'all' || (f === 'active') === !medExpired(x)).sort((a, b) => (medExpired(a) - medExpired(b)) || byDateDesc(a, b));
+  const cols = [{ h: 'Medication', f: 'name', wrap: true }, { h: 'Sig / Instructions', f: 'sig', wrap: true }, { h: 'Qty', f: 'quantity' }, { h: 'Refills', f: 'refills' }, { h: 'Days', f: 'days' }, { h: 'Ordered / Start', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Stop', fn: x => fmtDT(x.d.end, true) }, { h: 'Last Filled', fn: x => fmtDT(x.d.lastFilled, true) }, { h: 'Status', fn: x => (x.d.status || '') + (medExpired(x) && x.d.status === 'active' ? ' (past stop date)' : '') }, { h: 'Rx #', f: 'rx' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }];
+  const orders = shown.filter(x => x.r.resourceType === 'MedicationRequest'), stmts = shown.filter(x => x.r.resourceType === 'MedicationStatement');
+  const btn = (k, t, n) => '<button data-mf="' + k + '"' + (f === k ? ' disabled' : '') + '>' + t + ' (' + n + ')</button>';
+  return '<div class="toolbar"><b>Show:</b>' + btn('all', 'All', all.length) + btn('active', 'Active', nAct) + btn('expired', 'Expired / Discontinued', nExp) + '<small>Prescriber and verifying pharmacist are shown on the Orders tab.</small></div>' +
+    '<div class="lbl">Outpatient Medications <small>(prescriptions / orders from external records: ' + orders.length + ')</small></div><div class="box sunken">' + listView('medo', cols, orders, { sub: x => x.d.comments }) + '</div>' +
     '<div class="lbl">Non-VA / Reported Medications <small>(medication lists and statements: ' + stmts.length + ')</small></div><div class="box sunken">' + listView('meds', cols, stmts) + '</div>';
+}
+
+/* ---------------- Orders ---------------- */
+function renderOrders() {                                                    // every order, arranged by type; medication orders are listed here as well as on Meds
+  const all = items(['order', 'med']).filter(x => x.r.resourceType !== 'MedicationStatement').sort(byDateDesc);
+  const types = E.ORDER_TYPES.filter(t => all.some(x => x.d.orderType === t)); const sel = ui.ordType && (ui.ordType === 'all' || types.includes(ui.ordType)) ? ui.ordType : 'all';
+  on('[data-ot]', 'click', e => { ui.ordType = e.currentTarget.dataset.ot; render(); });
+  const left = '<div class="left" style="flex-basis:190px"><div class="lbl">Order types</div><div class="box sunken"><ul class="list">' +
+    [['all', 'All Orders', all.length]].concat(types.map(t => [t, t, all.filter(x => x.d.orderType === t).length])).map(([k, t, n]) => '<li tabindex="0" data-ot="' + esc(k) + '" class="' + (sel === k ? 'sel' : '') + '"><span>' + esc(t) + '</span><span>' + n + '</span></li>').join('') + '</ul></div></div>';
+  const colsFor = t => [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }, { h: 'Order', f: 'name', wrap: true }, { h: 'Status', f: 'status' }, { h: 'Ordered By', fn: x => x.d.prescriber || '', wrap: true }].concat(t === 'Medication' ? [{ h: 'Verified By (Pharmacist)', fn: x => x.d.verifier || '', wrap: true }] : [], [{ h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }]);
+  const sub = x => [x.d.sig, x.d.quantity && 'Qty ' + x.d.quantity, x.d.refills !== '' && x.d.refills != null && x.r.resourceType === 'MedicationRequest' ? 'Refills ' + x.d.refills : '', x.d.priority && 'Priority: ' + x.d.priority, x.d.reason && 'Reason: ' + x.d.reason, x.d.performer && 'To: ' + x.d.performer, x.d.comments].filter(Boolean).join('  |  ');
+  const sections = (sel === 'all' ? types : [sel]).map(t => { const rows = all.filter(x => x.d.orderType === t);
+    return '<div class="lbl">' + esc(t) + ' <small>(' + rows.length + ')</small></div><div class="box sunken" style="flex:0 0 auto">' + listView('ord_' + t, colsFor(t), rows, { sub }) + '</div>'; }).join('');
+  return '<div class="split">' + left + '<div class="right">' + (sections || '<div class="box sunken"><div class="empty">No orders found in the imported records. Medication orders appear here and on the Meds tab; laboratory, imaging, consult and other orders appear when the source has them (for example FHIR ServiceRequest). Ordering provider and verifying pharmacist are shown when the source records them.</div></div>') +
+    '<div class="plain">Ordered By and Verified By appear only when the source record states them.</div></div></div>';
+}
+
+/* ---------------- Surgery tab ----------------
+   The tab exists and lists anything the importer files under the 'surgery' kind. Routing surgical procedures and operative reports to it
+   is not implemented yet; until then such records stay on their current tabs or under Ext Data. To route an item, give it that kind in the engine's classification. */
+const PENDING_TABS = {
+  surgery: { kinds: ['surgery'], title: 'Surgery', cols: [{ h: 'Procedure / Report', f: 'name', wrap: true }, { h: 'Status', f: 'status' }] },
+};
+function renderPending(which) {
+  const t = PENDING_TABS[which]; const rows = items(t.kinds).sort(byDateDesc);
+  const src = { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) };
+  return '<div class="lbl">' + t.title + ' <small>(' + rows.length + ')</small></div><div class="box sunken">' +
+    listView('pend_' + which, [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }].concat(t.cols, [src]), rows, { empty: 'No ' + t.title.toLowerCase() + ' have been identified in the imported records yet. Importing records into this tab is still to be built; records the importer could not place are kept under Ext Data.' }) + '</div>';
 }
 
 /* ---------------- notes-style tabs ---------------- */
@@ -400,7 +435,10 @@ function docView(cur) {
 
 /* ---------------- labs ---------------- */
 const LABVIEWS = [['recent', 'Most Recent'], ['cumulative', 'Cumulative'], ['bydate', 'All Tests by Date'], ['graph', 'Graph'], ['panels', 'Lab Panels / Orders'], ['path', 'Anatomic Pathology']];
-function labGroups() { const labs = items('lab').sort(byDateDesc); const g = []; for (const x of labs) { const k = (x.d.date || 'undated').slice(0, 16); let c = g.find(y => y.k === k); if (!c) { c = { k, date: x.d.date, rows: [] }; g.push(c); } c.rows.push(x); } return g; }
+function labGroups() {                                          // one page per (collection time, standard panel): CBC, CBC with Differential, BMP, CMP, Coagulation ...
+  const labs = items('lab'); const dm = new Map(labs.map(x => [x.r, x]));
+  return E.labPanels(labs.map(x => x.r)).map(p => ({ k: p.key, date: p.date, panel: p.panel, rows: p.rows.map(r => dm.get(r)) }));
+}
 const labCols = [{ h: 'Test', f: 'name', wrap: true }, { h: 'Result', html: x => x.r.valueQuantity ? graphBtn(x, x.d.value, x.d.flag ? 'abn' : '') : '<span class="' + (x.d.flag ? 'abn' : '') + '">' + esc(x.d.value) + '</span>', num: true, key: x => +x.d.value || 0 }, { h: 'Flag', html: x => '<span class="abn">' + esc(x.d.flag || '') + '</span>' }, { h: 'Units', f: 'unit' }, { h: 'Ref Range', fn: x => x.d.range || [x.d.low, x.d.high].filter(v => v !== '' && v != null).join(' - ') }, { h: 'Specimen', f: 'specimen' }, { h: 'Performing Lab', f: 'performer', wrap: true }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }];
 function renderLabs() {
   on('[data-lv2]', 'click', e => { ui.labView = e.currentTarget.dataset.lv2; render(); });
@@ -411,8 +449,12 @@ function renderLabs() {
     if (ui.labKey) { const i = groups.findIndex(g => g.k === ui.labKey); if (i >= 0) ui.labIdx = i; ui.labKey = null; }
     ui.labIdx = Math.max(0, Math.min(ui.labIdx, groups.length - 1)); const g = groups[ui.labIdx];
     on('[data-nav]', 'click', e => { const n = e.currentTarget.dataset.nav; ui.labIdx = n === 'oldest' ? groups.length - 1 : n === 'newest' ? 0 : ui.labIdx + (n === 'prev' ? 1 : -1); render(); });
+    const sib = g ? groups.map((x, n) => [x, n]).filter(([x]) => x.k === g.k) : [];            // the other panels collected at the same date and time
+    on('[data-pg]', 'click', e => { ui.labIdx = +e.currentTarget.dataset.pg; render(); });
     right = '<div class="toolbar"><button data-nav="oldest"' + (ui.labIdx >= groups.length - 1 ? ' disabled' : '') + '>&lt;&lt; Oldest</button><button data-nav="prev"' + (ui.labIdx >= groups.length - 1 ? ' disabled' : '') + '>&lt; Previous</button><button data-nav="next"' + (ui.labIdx <= 0 ? ' disabled' : '') + '>Next &gt;</button><button data-nav="newest"' + (ui.labIdx <= 0 ? ' disabled' : '') + '>Newest &gt;&gt;</button>' +
-      '<span>Collected: <b>' + esc(g ? fmtVista(g.date) || 'undated' : '—') + '</b> (' + (groups.length ? ui.labIdx + 1 + ' of ' + groups.length : 0) + ')</span></div><div class="box sunken">' + listView('labrecent', labCols, g ? g.rows : [], { sub: x => x.d.comments ? 'Comment: ' + x.d.comments : '' }) + '</div>';
+      '<span>Collected: <b>' + esc(g ? fmtVista(g.date) || 'undated' : '—') + '</b> &nbsp; Panel: <b>' + esc(g ? g.panel : '—') + '</b> (page ' + (groups.length ? ui.labIdx + 1 + ' of ' + groups.length : 0) + ')</span></div>' +
+      (sib.length > 1 ? '<div class="toolbar" role="tablist" aria-label="Panels collected at the same time"><small>Also collected at this time:</small>' + sib.map(([x, n]) => '<button data-pg="' + n + '" role="tab" aria-selected="' + (n === ui.labIdx) + '"' + (n === ui.labIdx ? ' disabled' : '') + '>' + esc(x.panel) + ' (' + x.rows.length + ')</button>').join('') + '</div>' : '') +
+      '<div class="box sunken">' + listView('labrecent', labCols, g ? g.rows : [], { sub: x => x.d.comments ? 'Comment: ' + x.d.comments : '' }) + '</div>';
   } else if (ui.labView === 'cumulative') {
     const labs = items('lab'); const tests = new Map(); const dates = [];
     for (const x of labs) { const c = (x.d.code && x.d.code.system === 'http://loinc.org') ? x.d.code.code : x.d.name.toUpperCase(); if (!tests.has(c)) tests.set(c, { name: x.d.name, unit: x.d.unit, range: x.d.range, vals: {} }); const k = (x.d.date || '').slice(0, 16); tests.get(c).vals[k] = x; if (!dates.includes(k)) dates.push(k); }
