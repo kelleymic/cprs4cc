@@ -373,6 +373,7 @@ function kindOf(r) {
     case 'Condition': return 'problem';
     case 'AllergyIntolerance': return 'allergy';
     case 'MedicationRequest': case 'MedicationStatement': return 'med';
+    case 'ServiceRequest': return 'order';
     case 'Immunization': return 'imm';
     case 'Procedure': return 'proc';
     case 'Encounter': return 'enc';
@@ -399,6 +400,7 @@ function dedupeKey(r, kind) {
     case 'problem': return 'cond|' + loinc(r.code) + '|' + dayKey(r.onsetDateTime || r.recordedDate);
     case 'allergy': return 'alg|' + norm(codeText(r.code));
     case 'med': return 'med|' + norm(medName(r)).split(' ').slice(0, 3).join(' ') + '|' + dayKey(r.authoredOn || (r.effectivePeriod || {}).start || r.effectiveDateTime || r.dateAsserted);
+    case 'order': return 'ord|' + loinc(r.code) + '|' + dayKey(r.authoredOn || r.occurrenceDateTime || (r.occurrencePeriod || {}).start)
     case 'imm': return 'imm|' + loinc(r.vaccineCode) + '|' + dayKey(r.occurrenceDateTime);
     case 'proc': return 'proc|' + loinc(r.code) + '|' + minuteKey(r.performedDateTime || (r.performedPeriod || {}).start);
     case 'enc': return 'enc|' + minuteKey((r.period || {}).start) + '|' + norm(codeText((r.type || [])[0]));
@@ -492,7 +494,13 @@ function fhirToR4(r) {
   let ch = false; const set = (k, v) => { r[k] = v; ch = true; }; const mv = (from, to) => { if (r[from] !== undefined) { if (r[to] === undefined) r[to] = r[from]; delete r[from]; ch = true; } };
   const cc = (system, v) => typeof v === 'string' ? { coding: [{ system, code: v }] } : v;
   if (r.resourceType === 'MedicationOrder') { r.resourceType = 'MedicationRequest'; ch = true; if (!r.intent) r.intent = 'order'; mv('dateWritten', 'authoredOn'); mv('reasonCodeableConcept', 'reasonCode'); if (r.reasonCode && !Array.isArray(r.reasonCode)) r.reasonCode = [r.reasonCode]; mv('prescriber', 'requester'); mv('patient', 'subject'); }
-  if (r.resourceType === 'DiagnosticOrder') { r.resourceType = 'ServiceRequest'; ch = true; mv('patient', 'subject'); }
+  if (r.resourceType === 'DiagnosticOrder' || r.resourceType === 'ProcedureRequest') {      // DSTU2 DiagnosticOrder / STU3 ProcedureRequest -> ServiceRequest
+    r.resourceType = 'ServiceRequest'; ch = true; mv('patient', 'subject'); mv('orderer', 'requester'); mv('orderedOn', 'authoredOn'); mv('scheduledDateTime', 'occurrenceDateTime');
+    if (!r.code && Array.isArray(r.item) && r.item[0] && r.item[0].code) { r.code = r.item[0].code; delete r.item; }
+    if (r.requester && r.requester.agent) r.requester = r.requester.agent;
+    if (!r.intent) r.intent = 'order';
+    if (r.status === 'requested' || r.status === 'proposed' || r.status === 'planned') r.status = 'active'; else if (r.status === 'accepted' || r.status === 'in-progress') r.status = 'active';
+  }
   switch (r.resourceType) {
     case 'Condition': mv('patient', 'subject'); mv('dateRecorded', 'recordedDate'); mv('assertedDate', 'recordedDate');
       if (typeof r.clinicalStatus === 'string') set('clinicalStatus', cc(CC_COND, r.clinicalStatus)); if (typeof r.verificationStatus === 'string') set('verificationStatus', cc(CC_VER, r.verificationStatus)); break;
@@ -978,6 +986,16 @@ function importCDA(text, file, report) {
         const r = intent && !notTaken ? { resourceType: 'MedicationRequest', status: stopped ? 'stopped' : hold ? 'on-hold' : st === 'completed' ? 'completed' : 'active', intent: 'plan', medicationCodeableConcept: cc, authoredOn: start || undefined }
           : { resourceType: 'MedicationStatement', status, medicationCodeableConcept: cc, effectivePeriod: start || end ? { start: start || undefined, end: end || undefined } : undefined };
         if (sig) { if (r.resourceType === 'MedicationRequest') r.dosageInstruction = [{ text: sig }]; else r.dosage = [{ text: sig }]; }
+        if (r.resourceType === 'MedicationRequest') {                                                        // prescriber, and the supply act's quantity, refills and dispensing pharmacist
+          const prescriber = personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')); if (prescriber) r.requester = { display: prescriber };
+          const sup = all(el, 'supply').find(x => x !== el);
+          if (sup) {
+            const dr = {}; const qn = kid(sup, 'quantity'); if (qn && at(qn, 'value')) dr.quantity = { value: +at(qn, 'value'), unit: unitOf(qn) || undefined };
+            const rep = kid(sup, 'repeatNumber'); const rv = rep && (at(rep, 'value') || at(rep, 'low')); if (rv && /^\d+$/.test(rv)) dr.numberOfRepeatsAllowed = Math.max(0, +rv - (mood === 'INT' || mood === 'RQO' ? 1 : 0));
+            const ph = personName(path(sup, 'performer', 'assignedEntity', 'assignedPerson', 'name')) || personName(path(sup, 'author', 'assignedAuthor', 'assignedPerson', 'name'));
+            if (ph) dr.performer = { display: ph }; if (Object.keys(dr).length) r.dispenseRequest = dr;
+          }
+        }
         add(r, i); return;
       }
       if (type === 'allergies') {
@@ -1423,7 +1441,10 @@ function importTextLines(lines, file, report, paged) {
         const sig = g('instructions', 'sig', 'directions'); if (sig) r.dosageInstruction = [{ text: sig }];
         const rx = g('rx #', 'rx number', 'prescription number'); if (rx) r.identifier = [{ type: { text: 'Rx #' }, value: rx }];
         const lf = g('last filled on', 'last filled', 'fill date'); if (lf) r.dispenseRequest = { validityPeriod: { start: parseDT(lf) || undefined } }, r.note = [{ text: 'Last filled: ' + lf }];
-        const od = parseDT(g('date ordered', 'ordered', 'start date', 'issued') || ''); if (od) r.authoredOn = od; }
+        const od = parseDT(g('date ordered', 'ordered', 'start date', 'issued') || ''); if (od) r.authoredOn = od;
+        const pr = g('provider', 'prescriber', 'ordering provider', 'ordered by', 'physician'); if (pr) r.requester = { display: pr };
+        const ph = g('pharmacist', 'verified by', 'checked by', 'verifying pharmacist', 'dispensed by'); const qt = g('qty', 'quantity'), rf = g('refills', 'refills remaining', 'refills left'), ds = g('days supply');
+        if (ph || qt || rf || ds) { r.dispenseRequest = r.dispenseRequest || {}; if (ph) r.dispenseRequest.performer = { display: ph }; if (qt) r.dispenseRequest.quantity = { value: parseFloat(qt) || undefined, unit: qt.replace(/^[\d.\s]+/, '') || undefined }; if (rf && /^\d+$/.test(rf.trim())) r.dispenseRequest.numberOfRepeatsAllowed = +rf; if (ds && /^\d+/.test(ds)) r.dispenseRequest.expectedSupplyDuration = { value: parseInt(ds, 10), unit: 'days' }; } }
     } else if (section === 'appts') {
       const dt = parseDT(g('date/time', 'date', 'appointment date') || '');
       if (dt) { r = { resourceType: 'Appointment', status: /cancel/i.test(f.status || '') ? 'cancelled' : 'booked', start: dt }; const cl = g('clinic', 'location', 'department'); if (cl) r.description = cl; g('status'); }
@@ -2067,6 +2088,25 @@ function ingestClaude(results, ctx) {
 
 /* ================= describe / export ================= */
 const v = qText;
+/* ---------------- orders ---------------- */
+const ORDER_TYPES = ['Medication', 'Laboratory', 'Imaging', 'Consult', 'Procedure', 'Diet / Nursing', 'Other'];
+function orderTypeOf(r) {
+  if (r.resourceType === 'MedicationRequest') return 'Medication';
+  const cats = r.category || []; const cc = cats.flatMap(c => (c.coding || []).map(x => String(x.code || '').toLowerCase()));
+  const txt = NN([...cats.map(codeText), codeText(r.code), ...(r.orderDetail || []).map(codeText)].join(' '));
+  if (cc.some(c => ['3457005', '306206005', 'referral', 'consult'].includes(c)) || /\b(CONSULT|REFERRAL|REFER TO|CONSULTATION)\b/.test(txt)) return 'Consult';
+  if (cc.includes('363679005') || cc.includes('rad') || cc.includes('imaging') || /\b(X RAY|XRAY|RADIOGRAPH|CT|MRI|MR|ULTRASOUND|US|SONOGRAM|MAMMO\w*|DEXA|PET|FLUOROSCOPY|ECHOCARDIOGRAM|ANGIOGRAPHY|NUCLEAR MEDICINE|IMAGING|CHEST \d VIEWS?)\b/.test(txt)) return 'Imaging';
+  if (cc.includes('108252007') || cc.includes('laboratory') || cc.includes('lab') || /\b(LAB|LABORATORY|PANEL|CBC|CMP|BMP|CULTURE|URINALYSIS|LEVEL|TITER|SCREEN|PT INR|A1C|ASSAY|BLOOD COUNT|BLOOD TEST|BLOOD WORK|SERUM|PLASMA|URINE|STOOL|METABOLIC|PROFILE|SPECIMEN)\b/.test(txt) || lookupLab(codeText(r.code), '', true)) return 'Laboratory';
+  if (/\b(DIET|NUTRITION|NURSING|ACTIVITY|ISOLATION|VITAL SIGNS|WEIGHT BEARING|FALL PRECAUTIONS|ADMIT|DISCHARGE|CODE STATUS)\b/.test(txt) || cc.includes('182922004')) return 'Diet / Nursing';
+  if (cc.includes('387713003') || cc.includes('procedure') || cc.includes('surgery') || /\b(SURG\w*|BIOPSY|PROCEDURE|ENDOSCOPY|COLONOSCOPY|INJECTION|INFUSION|THERAPY|DIALYSIS|TRANSFUSION|EXCISION|REPAIR)\b/.test(txt)) return 'Procedure';
+  return 'Other';
+}
+let DISP_IDX = null, DISP_N = -1;
+function dispensesFor(r) {                                                 // MedicationDispense resources that name this prescription
+  if (!DISP_IDX || DISP_N !== state.resources.length) { DISP_IDX = new Map(); DISP_N = state.resources.length;
+    for (const x of state.resources) if (x.resourceType === 'MedicationDispense') for (const a of (x.authorizingPrescription || [])) { const k = String(a.reference || '').split(/[/:]/).pop(); (DISP_IDX.get(k) || DISP_IDX.set(k, []).get(k)).push(x); } }
+  return DISP_IDX.get(r.id) || [];
+}
 function describe(r) {
   const k = meta(r).kind || kindOf(r); const d = { kind: k, type: r.resourceType };
   switch (r.resourceType) {
@@ -2082,7 +2122,30 @@ function describe(r) {
     }
     case 'Condition': d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate || (r.onsetPeriod || {}).start; d.status = ((r.verificationStatus || {}).coding || [{}])[0].code === 'refuted' ? 'refuted' : ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.end = r.abatementDateTime; d.code = ((r.code.coding || [])[0] || {}); break;
     case 'AllergyIntolerance': d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate; d.reaction = (r.reaction || []).flatMap(x => (x.manifestation || []).map(codeText)).join(', '); d.severity = (r.reaction || []).map(x => x.severity).filter(Boolean).join(', ') || r.criticality || ''; d.status = ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.category = (r.category || []).join(', '); break;
-    case 'MedicationRequest': case 'MedicationStatement': d.name = medName(r); d.date = r.authoredOn || (r.effectivePeriod || {}).start || r.effectiveDateTime || r.dateAsserted; d.end = (r.effectivePeriod || {}).end; d.status = r.status; d.sig = ((r.dosageInstruction || r.dosage || [])[0] || {}).text || ''; d.comments = (r.note || []).map(n => n.text).join(' / '); break;
+    case 'MedicationRequest': case 'MedicationStatement': {
+      d.name = medName(r); d.date = r.authoredOn || (r.effectivePeriod || {}).start || r.effectiveDateTime || r.dateAsserted; d.end = (r.effectivePeriod || {}).end; d.status = r.status;
+      d.sig = ((r.dosageInstruction || r.dosage || [])[0] || {}).text || ''; d.comments = (r.note || []).map(n => n.text).join(' / ');
+      if (r.resourceType === 'MedicationRequest') {                           // the complete prescription, and who ordered and checked it
+        const dr = r.dispenseRequest || {}, q = dr.quantity;
+        d.orderType = 'Medication'; d.rx = ((r.identifier || []).find(i => /rx/i.test(codeText(i.type) || i.system || '')) || (r.identifier || [])[0] || {}).value || '';
+        d.quantity = q ? [q.value, q.unit || q.code].filter(x => x != null && x !== '').join(' ') : ''; d.refills = dr.numberOfRepeatsAllowed != null ? String(dr.numberOfRepeatsAllowed) : '';
+        d.days = dr.expectedSupplyDuration ? [dr.expectedSupplyDuration.value, dr.expectedSupplyDuration.unit || 'days'].join(' ') : '';
+        d.prescriber = (r.requester || {}).display || ''; d.reason = (r.reasonCode || []).map(codeText).join(', ');
+        const dsp = dispensesFor(r); const fin = dsp.flatMap(x => (x.performer || []).map(p => ({ p, fn: ((p.function || {}).coding || [{}])[0].code || '' })));
+        const chk = fin.find(x => /finalcheck|check|verif/i.test(x.fn)) || fin.find(x => /pharm/i.test(x.fn + ' ' + codeText(x.p.function || {}))) || fin[0];
+        d.verifier = chk && chk.p.actor ? (chk.p.actor.display || '') : ((dr.performer || {}).display || '');
+        const last = dsp.map(x => x.whenHandedOver || x.whenPrepared).filter(Boolean).sort().pop(); if (last) d.lastFilled = last;
+      }
+      break;
+    }
+    case 'ServiceRequest': {
+      d.name = codeText(r.code) || (r.orderDetail || []).map(codeText).join(', ') || 'Order'; d.date = r.authoredOn || r.occurrenceDateTime || (r.occurrencePeriod || {}).start; d.status = r.status; d.orderType = orderTypeOf(r);
+      d.prescriber = (r.requester || {}).display || ''; d.verifier = ''; d.priority = r.priority && r.priority !== 'routine' ? r.priority : '';
+      d.performer = (Array.isArray(r.performer) ? r.performer : r.performer ? [r.performer] : []).map(p => p.display || '').filter(Boolean).join('; ');
+      d.reason = (r.reasonCode || []).map(codeText).join(', '); d.comments = (r.note || []).map(n => n.text).join(' / '); d.code = ((r.code && r.code.coding || [])[0] || {});
+      d.sig = (r.orderDetail || []).map(codeText).filter(Boolean).join(', ');
+      break;
+    }
     case 'Immunization': d.name = codeText(r.vaccineCode); d.date = r.occurrenceDateTime; d.status = r.status; break;
     case 'Procedure': d.name = codeText(r.code); d.date = r.performedDateTime || (r.performedPeriod || {}).start; d.status = r.status; break;
     case 'Encounter': d.name = codeText((r.type || [])[0]) || (r.class || {}).display || 'Encounter'; d.date = (r.period || {}).start; d.end = (r.period || {}).end; d.status = r.status; d.location = (r.location || []).map(l => l.location.display).filter(Boolean).join(', ') || (r.serviceProvider || {}).display || ''; d.reason = (r.reasonCode || []).map(codeText).join(', '); break;
@@ -2138,5 +2201,108 @@ function addPatient(o) {
   const key = upsertPatient(p, file, { locator: 'entered in the New Patient dialog' });
   return { key, existed: before.has(key) };
 }
-root.CPRSEngine = { funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
+/* ---------------- standard lab panels ----------------
+   Results collected at the same date and time are grouped into the panels clinicians expect to see together: CBC, CBC with Differential,
+   BMP, CMP, Coagulation, Lipid, Hepatic Function and so on. The Labs tab shows one panel per page. A result is placed by (1) the
+   DiagnosticReport / organizer that names it, when that name is a recognised panel, otherwise (2) its analyte (LOINC code, then catalog
+   lookup, then printed name). Analyte rules decide between overlapping panels: a CBC plus differential results is one "CBC with Differential"
+   page, and BMP analytes plus the liver analytes are one CMP page. Anything left over goes to its catalog group, or "Other Tests". */
+const LPS = s => s.split(' ');
+const LAB_TAGS = new Map(); const LAB_BY_CODE = new Map(LAB_CAT.map(e => [e.code, e]));
+for (const [tag, codes] of [
+  ['cbc', '6690-2 26464-8 789-8 26453-1 718-7 4544-3 20570-8 787-2 30428-7 785-6 28539-5 786-4 28540-3 788-0 30384-2 30385-9 21000-5 777-3 26515-7 32623-1 28542-9'],
+  ['diff', '770-8 736-9 5905-5 713-8 706-2 26511-6 26478-8 26485-3 26450-7 30180-4 751-8 731-0 742-7 711-2 704-7 26499-4 26474-7 26484-6 26449-9 71695-1 58413-6 764-1 38518-7'],
+  ['lyte', '2951-2 2823-3 2075-0 2028-9 1963-8 1959-6'],
+  ['bmp4', '3094-0 2160-0 2345-7 1558-6 17861-6 49765-1'],
+  ['bmpx', '33037-3 3097-3 98979-8 48642-3 48643-1 62238-1 77147-7 70969-1 33914-3'],
+  ['cmpx', '2885-2 1751-7 1975-2 6768-6 1742-6 1920-8'],
+  ['liverx', '1968-7 1971-1 10834-0 1759-0 2324-2'],
+  ['coag', '5902-2 6301-6 34714-6 14979-9 3173-2 3255-7 48065-7 3243-3 5964-2'],
+  ['lipid', '2093-3 2571-8 2085-9 13457-7 18262-6 43396-1 13458-5 9830-1 10835-7 1884-6 9834-1 2089-1'],
+]) for (const c of LPS(codes)) LAB_TAGS.set(c, tag);
+const LAB_NAME_TAGS = [                                         // fallback on the printed name when no usable code is present
+  ['diff', /\b(NEUTROPHIL|NEUTS?|SEGS?|LYMPHOCYTE|LYMPHS?|MONOCYTE|MONOS?|EOSINOPHIL|EOS|BASOPHIL|BASOS?|BANDS?|IMMATURE GRAN|IG|NRBC|NUCLEATED RED|ANC|ABSOLUTE NEUT)\b/],
+  ['cbc', /^(WBC|WHITE BLOOD|RBC|RED BLOOD|HGB|HEMOGLOBIN|HCT|HEMATOCRIT|MCV|MCH|MCHC|RDW|PLT|PLATELET|MPV|MEAN PLATELET|MEAN CORP)\b(?!.*\bA1C)/],
+  ['lyte', /^(SODIUM|NA|POTASSIUM|K|CHLORIDE|CL|CO2|CARBON DIOXIDE|BICARBONATE|HCO3|TOTAL CO2)\b/],
+  ['bmp4', /^(BUN|UREA NITROGEN|BLOOD UREA|CREATININE|CREAT|GLUCOSE|GLU|CALCIUM|CA)\b/],
+  ['bmpx', /^(ANION GAP|EGFR|GFR|ESTIMATED GFR|BUN CREAT)/],
+  ['cmpx', /^(TOTAL PROTEIN|PROTEIN TOTAL|ALBUMIN|BILIRUBIN TOTAL|TOTAL BILIRUBIN|T BILI|ALK PHOS|ALKALINE PHOS|ALP|ALT|SGPT|AST|SGOT)\b/],
+  ['liverx', /^(BILIRUBIN DIRECT|DIRECT BILIRUBIN|BILIRUBIN INDIRECT|GLOBULIN|A G RATIO|GGT|GAMMA GLUTAMYL)/],
+  ['coag', /^(PT|PROTIME|PROTHROMBIN|INR|PTT|APTT|FIBRINOGEN|D DIMER|THROMBIN TIME)\b/],
+  ['lipid', /^(CHOLESTEROL|TRIGLYCERIDE|HDL|LDL|VLDL|NON HDL)\b/],
+];
+const LAB_GROUP_PANEL = { 'Liver and pancreas': 'Other Chemistry', 'Cardiac': 'Cardiac Markers', 'Lipids': 'Lipid Panel', 'Diabetes': 'Diabetes', 'Iron, vitamins': 'Iron / Vitamins',
+  'Thyroid, endocrine': 'Thyroid / Endocrine', 'Inflammation': 'Inflammatory Markers', 'Coagulation': 'Coagulation Panel', 'Blood gases': 'Blood Gases', 'Urinalysis': 'Urinalysis',
+  'Urine chemistry': 'Urine Chemistry', 'Serology and infectious disease': 'Serology / Infectious Disease', 'Therapeutic drugs and toxicology': 'Drug Levels / Toxicology',
+  'Immunoglobulins and monoclonal proteins': 'Immunoglobulins / Protein Studies', 'Serum tumor markers': 'Tumor Markers', 'Basic and comprehensive metabolic panel': 'Other Chemistry', 'Complete blood count': 'Other Hematology' };
+const LAB_PANEL_ORDER = ['CBC with Differential', 'CBC', 'Differential', 'CMP', 'BMP', 'Renal Function Panel', 'Electrolytes', 'Hepatic Function', 'Coagulation Panel', 'Lipid Panel', 'Cardiac Markers', 'Thyroid / Endocrine', 'Diabetes',
+  'Iron / Vitamins', 'Inflammatory Markers', 'Blood Gases', 'Urinalysis', 'Urine Chemistry', 'Serology / Infectious Disease', 'Drug Levels / Toxicology', 'Immunoglobulins / Protein Studies', 'Tumor Markers', 'Other Chemistry', 'Other Hematology', 'Other Tests'];
+const LAB_REPORT_PANELS = [                                     // report / organizer names that count as a standard panel
+  [/\b(CBC|COMPLETE BLOOD COUNT|HEMOGRAM)\b.*\b(DIFF|DIFFERENTIAL)/, 'CBC with Differential'], [/^(AUTO(MATED)? )?(DIFF|DIFFERENTIAL)\b/, 'Differential'], [/\b(CBC|COMPLETE BLOOD COUNT|HEMOGRAM)\b/, 'CBC'],
+  [/COMPREHENSIVE METABOLIC|\b(CMP|CMET)\b|METABOLIC PANEL COMPREHENSIVE|COMP METABOLIC/, 'CMP'], [/BASIC METABOLIC|\b(BMP|BMET)\b|METABOLIC PANEL BASIC|^METABOLIC PANEL/, 'BMP'],
+  [/RENAL (FUNCTION )?PANEL/, 'Renal Function Panel'], [/ELECTROLYTE/, 'Electrolytes'], [/HEPATIC|LIVER (FUNCTION|PANEL|PROFILE)/, 'Hepatic Function'],
+  [/\bLIPID|CHOLESTEROL PANEL/, 'Lipid Panel'], [/COAG|PROTIME|\bPT\b|\bINR\b|\bA?PTT\b/, 'Coagulation Panel'], [/URINALYSIS|\bUA\b/, 'Urinalysis'],
+  [/THYROID|\bTSH\b/, 'Thyroid / Endocrine'], [/BLOOD GAS|\bABG\b|\bVBG\b/, 'Blood Gases'], [/\bIRON\b|ANEMIA PANEL/, 'Iron / Vitamins'], [/CARDIAC|TROPONIN/, 'Cardiac Markers'],
+];
+function reportPanel(name) { const n = NN(name || ''); if (!n) return null; for (const [re, p] of LAB_REPORT_PANELS) if (re.test(n)) return { panel: p, name }; return null; }
+function labAnalyte(r, d) {
+  let tag = null, group = null;
+  for (const c of ((r.code || {}).coding || [])) if (c.system === LOINC && LAB_TAGS.has(c.code)) { tag = LAB_TAGS.get(c.code); break; }
+  const cat = specCat(d.specimen, d.name);
+  if (cat === 'U') return { tag: null, group: 'Urinalysis' };
+  if (cat === 'A' || cat === 'V') return { tag: null, group: 'Blood gases' };
+  if (!tag) {
+    const lc = ((r.code || {}).coding || []).find(c => c.system === LOINC && LAB_BY_CODE.has(c.code));      // the catalog knows each LOINC code's group
+    const e = lc ? LAB_BY_CODE.get(lc.code) : lookupLab(d.name, d.specimen, true); if (e) { group = e.group; tag = LAB_TAGS.get(e.code) || null; }
+  }
+  if (!tag) { const n = NN(d.name); for (const [t, re] of LAB_NAME_TAGS) if (re.test(n)) { tag = t; break; } }
+  return { tag, group };
+}
+/** Group lab Observations into standard panels. Returns pages [{ key, date, panel, rows:[resource] }], newest first, panels in a fixed order within one collection time. */
+function labPanels(obs) {
+  const byId = new Map(); for (const r of obs) if (r.id) byId.set(r.id, r);
+  const rep = new Map();                                                    // observation id -> { panel, name } from the report that lists it
+  for (const dr of state.resources) if (dr.resourceType === 'DiagnosticReport' && (dr.result || []).length) {
+    const rp = reportPanel(codeText(dr.code)); if (!rp) continue;
+    for (const ref of dr.result) { const id = String(ref.reference || '').split(/[/:]/).pop(); if (byId.has(id) && !rep.has(id)) rep.set(id, rp); }
+  }
+  const groups = new Map();
+  for (const r of obs) { const d = describe(r); const key = (d.date || 'undated').slice(0, 16); const it = { r, d, a: labAnalyte(r, d), rep: rep.get(r.id) || null };
+    (groups.get(key) || groups.set(key, []).get(key)).push(it); }
+  const pages = [];
+  for (const [key, its] of groups) {
+    const out = new Map(); const put = (p, it) => (out.get(p) || out.set(p, []).get(p)).push(it);
+    const free = [];
+    for (const it of its) { if (it.rep && it.rep.panel) put(it.rep.panel, it); else free.push(it); }
+    const T = t => free.filter(i => i.a.tag === t);
+    const diff = T('diff'), cbc = T('cbc');
+    const hasCbc = cbc.length || out.has('CBC') || out.has('CBC with Differential');
+    for (const i of cbc.concat(diff)) put(diff.length || out.has('Differential') || out.has('CBC with Differential') ? (hasCbc ? 'CBC with Differential' : 'Differential') : 'CBC', i);
+    const lyte = T('lyte'), b4 = T('bmp4'), bx = T('bmpx'), cx = T('cmpx'), lx = T('liverx');
+    const core = lyte.length + b4.length;
+    if (core >= 5 && cx.length >= 3) for (const i of lyte.concat(b4, bx, cx, lx)) put('CMP', i);
+    else if (core >= 5) { for (const i of lyte.concat(b4, bx)) put('BMP', i); for (const i of cx.concat(lx)) put('Other Chemistry', i); }       // fewer than three liver tests are not a hepatic panel
+    else {
+      if (cx.length >= 3 || (cx.length && lx.length)) for (const i of cx.concat(lx)) put('Hepatic Function', i); else for (const i of cx.concat(lx)) put('Other Chemistry', i);
+      if (lyte.length >= 2) for (const i of lyte.concat(bx)) put('Electrolytes', i); else for (const i of lyte.concat(bx)) put('Other Chemistry', i);
+      for (const i of b4) put('Other Chemistry', i);
+    }
+    for (const i of T('coag')) put('Coagulation Panel', i);
+    for (const i of T('lipid')) put('Lipid Panel', i);
+    for (const i of free.filter(i => !i.a.tag)) {
+      const p = LAB_GROUP_PANEL[i.a.group];
+      put(p || 'Other Tests', i);                                                // report names that are not standard panels (codes, narratives, free text) are not used as page titles
+    }
+    // a CBC reported separately from its differential is one CBC with Differential page
+    const cbcPages = ['CBC', 'Differential', 'CBC with Differential'].filter(p => out.has(p));
+    if (cbcPages.length > 1) { const rows = cbcPages.flatMap(p => out.get(p)); for (const p of cbcPages) out.delete(p); out.set('CBC with Differential', rows); }
+    const ord = p => { const i = LAB_PANEL_ORDER.indexOf(p); return i < 0 ? LAB_PANEL_ORDER.length - 1.5 : i; };
+    for (const p of [...out.keys()].sort((x, y) => ord(x) - ord(y) || x.localeCompare(y))) {
+      const rows = out.get(p); pages.push({ key, date: rows[0].d.date, panel: p, rows: rows.map(i => i.r) }); }
+  }
+  const kv = k => k === 'undated' ? '' : k;                                // newest first, undated last; the sort is stable so panel order within a time is kept
+  pages.sort((x, y) => kv(x.key) < kv(y.key) ? 1 : kv(x.key) > kv(y.key) ? -1 : 0);
+  return pages;
+}
+root.CPRSEngine = { ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
