@@ -57,7 +57,6 @@ button[disabled] { color: var(--shadow); text-shadow: 1px 1px 0 var(--hilite); c
 .panel > .ph { flex: none; padding: 3px 6px; font-weight: bold; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; background: var(--phdr); border-bottom: 1px solid var(--shadow); }
 .panel > .ph small { font-weight: normal; color: var(--muted); font-size: 10px; }
 .panel > .pb { flex: 1 1 0; min-height: 0; overflow: auto; background: var(--well); }
-.panel.blank { background: var(--face); }
 .pb .ch, .pb .cr { display: grid; gap: 8px; padding: 1px 6px; white-space: nowrap; }
 .pb .ch { font-weight: bold; position: sticky; top: 0; background: var(--well); border-bottom: 1px solid #e0e0e0; z-index: 1; }
 .pb .cr { cursor: default; }
@@ -144,7 +143,7 @@ textarea.out { width: 100%; height: 260px; font: 11px var(--mono); box-sizing: b
   .grid3 { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: max-content; overflow: auto; }
   .grid3 > .panel, .grid3 > .panel.q { grid-column: 1 / -1; flex: none; }
   .grid3 .panel > .pb { flex: none; height: 150px; }
-  .grid3 .panel.blank { display: none; }
+  .grid3 .panel.reserved { display: none; }
   .split { flex-direction: column; overflow: auto; }
   .split > .left { flex: 0 0 auto; max-height: 42vh; }
   .split > .right { flex: 1 0 320px; }
@@ -2624,7 +2623,7 @@ function detail(r) {
 const MENUS = [
   ['File', [['Select New Patient…', selectPatient], ['Add New Patient…', newPatientDialog], ['Import External Records…', importDialog], ['Load Sample Records…', samplesDialog], '-', ['Export Structured Data (FHIR)…', exportDialog], '-', ['Source Files / Import Log…', sourcesDialog], ['Clear All Imported Data…', clearDialog]]],
   ['Edit', [['Find in Notes…', () => { switchTab('notes'); setTimeout(() => { const s = $('#docq'); if (s) s.focus(); }, 0); }]]],
-  ['View', [['Cover Sheet', () => switchTab('cover')], ['Problem List', () => switchTab('problems')], ['Medications', () => switchTab('meds')], ['Progress Notes', () => switchTab('notes')], ['Consults', () => switchTab('consults')], ['Discharge Summaries', () => switchTab('dcsumm')], ['Laboratory', () => switchTab('labs')], ['Functional Status', () => switchTab('func')], ['Reports', () => switchTab('reports')], ['External Unstructured Data', () => switchTab('ext')]]],
+  ['View', [['Cover Sheet', () => switchTab('cover')], ['Problem List', () => switchTab('problems')], ['Medications', () => switchTab('meds')], ['Orders', () => switchTab('orders')], ['Progress Notes', () => switchTab('notes')], ['Consults', () => switchTab('consults')], ['Surgery', () => switchTab('surgery')], ['Discharge Summaries', () => switchTab('dcsumm')], ['Laboratory', () => switchTab('labs')], ['Functional Status', () => switchTab('func')], ['Reports', () => switchTab('reports')], ['External Unstructured Data', () => switchTab('ext')]]],
   ['Tools', [['Claude Extraction Settings…', () => claudeSettingsDialog()], ['Graph a Lab Test…', () => { ui.labView = 'graph'; switchTab('labs'); }], ['Vital Signs Flowsheet', () => { ui.rptView = 'vitals'; switchTab('reports'); }]]],
   ['Help', [['Data Formats (why FHIR R4)…', helpDialog], ['LOINC Mapping Table…', loincDialog], ['About CPRS4CC…', aboutDialog]]],
 ];
@@ -2661,7 +2660,7 @@ function renderBanner() {
 }
 
 /* ---------------- tabs ---------------- */
-const TABS = [['cover', 'Cover Sheet'], ['problems', 'Problems'], ['meds', 'Meds'], ['notes', 'Notes'], ['consults', 'Consults'], ['dcsumm', 'D/C Summ'], ['labs', 'Labs'], ['func', 'Function'], ['reports', 'Reports'], ['ext', 'Ext Data']];
+const TABS = [['cover', 'Cover Sheet'], ['problems', 'Problems'], ['meds', 'Meds'], ['orders', 'Orders'], ['notes', 'Notes'], ['consults', 'Consults'], ['surgery', 'Surgery'], ['dcsumm', 'D/C Summ'], ['labs', 'Labs'], ['func', 'Function'], ['reports', 'Reports'], ['ext', 'Ext Data']];
 function renderTabs() { $('#tabs').innerHTML = TABS.map(([k, t]) => '<button role="tab" aria-selected="' + (ui.tab === k) + '" data-tab="' + k + '">' + t + '</button>').join(''); }
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) switchTab(b.dataset.tab); });
 function switchTab(t) { ui.tab = t; try { localStorage.setItem('cprs4cc.tab', t); } catch (e) { } render(); }
@@ -2670,7 +2669,7 @@ function render() {
   renderBanner(); renderTabs();
   const pg = $('#page');
   if (!PT()) { pg.innerHTML = '<div class="sunken plain" style="flex:1"><div class="empty">No patient is selected. Use <b>File › Import External Records…</b> to bring in FHIR, C-CDA, HL7 v2, PDF or text records, or <b>File › Load Sample Records…</b>.</div></div>'; return; }
-  const fn = { cover: renderCover, problems: renderProblems, meds: renderMeds, notes: () => renderDocs('notes'), consults: () => renderDocs('consults'), dcsumm: () => renderDocs('dcsumm'), labs: renderLabs, func: renderFunc, reports: renderReports, ext: renderExt }[ui.tab];
+  const fn = { cover: renderCover, problems: renderProblems, meds: renderMeds, orders: () => renderPending('orders'), surgery: () => renderPending('surgery'), notes: () => renderDocs('notes'), consults: () => renderDocs('consults'), dcsumm: () => renderDocs('dcsumm'), labs: renderLabs, func: renderFunc, reports: renderReports, ext: renderExt }[ui.tab];
   const scroll = {}; pg.querySelectorAll('.box,.pb').forEach((b, i) => scroll[i] = b.scrollTop);
   pg.innerHTML = fn(); bind(pg); while (posts.length) posts.shift()();
   pg.querySelectorAll('.box,.pb').forEach((b, i) => { if (scroll[i]) b.scrollTop = scroll[i]; });
@@ -2680,7 +2679,7 @@ function bind(root) { while (binders.length) { const [sel, ev, f] = binders.shif
 const on = (sel, ev, f) => binders.push([sel, ev, f]);
 
 /* ---------------- cover sheet ---------------- */
-function panel(title, inner, note, quarter) { return '<div class="panel' + (quarter ? ' q' : '') + '"><div class="ph"><span>' + title + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</div><div class="pb">' + inner + '</div></div>'; }
+function panel(title, inner, note, quarter, cls) { return '<div class="panel' + (quarter ? ' q' : '') + (cls ? ' ' + cls : '') + '"><div class="ph"><span>' + title + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</div><div class="pb">' + inner + '</div></div>'; }
 /* a table-like list for a cover panel: cols = [{ h: heading, fn: x => text, w: grid width, r: right-aligned, html: fn returns markup, m: muted }] */
 function cpTable(id, rows, cols, empty) {
   if (!rows.length) return '<div class="empty">' + empty + '</div>';
@@ -2716,7 +2715,7 @@ function renderCover() {
     panel('Postings', cpTable('cw', postings, [{ h: 'Posting', fn: x => x.code + '  ' + x.name }, { h: 'Date', fn: x => x.date ? fmtDT(x.date, true) : '', w: '78px', r: true, m: true }], 'No patient postings found.'), null, true) +
     panel('Active Medications', cpTable('cm', meds, [{ h: 'Medication', fn: x => x.d.name }, { h: 'Status', fn: x => x.d.status || '', w: '70px', m: true }], 'No active medications found.'), meds.length + '') +
     panel('Functional Status', cpTable('cf', fsl, [{ h: 'Scale', fn: x => E.funcScales[x.d.scale].short }, { h: 'Score', fn: x => graphBtn(x, scoreText(x)), html: true, w: '56px' }, { h: 'Date Taken', fn: x => fmtDT(x.d.date), w: '112px', r: true, m: true }], 'No functional status found.'), 'click a score to graph') +
-    '<div class="panel blank" aria-hidden="true"></div>' +                                   // reserved for a future panel (the CPRS Women's Health slot)
+    panel('Reserved', '', null, false, 'reserved') +                                   // reserved for a future panel (the CPRS Women's Health slot)
     panel('Recent Lab Results', cpTable('cl', labDates.slice(0, 40), [{ h: 'Collected', fn: g => fmtDT(g.d.date), w: '112px' }, { h: 'Tests', fn: g => g.n > 2 ? g.n + ' tests' : g.names.join(', ') }, { h: '', fn: g => g.ab ? g.ab + ' abn' : '', w: '48px', r: true, m: true }], 'No lab results found.'), 'double-click to view') +
     panel('Vitals', cpTable('cv', vit, [{ h: 'Vital', fn: x => vName(x), w: '48px' }, { h: 'Value', fn: x => graphBtn(x, x.d.value + ' ' + ud(x.d.unit)), html: true }, { h: 'Date Taken', fn: x => fmtDT(x.d.date), w: '112px', r: true, m: true }], 'No vitals found.'), 'click a value to graph') +
     panel('Appointments/Visits/Admissions', cpTable('ce', visits, [{ h: 'Date/Time', fn: x => fmtDT(x.d.date), w: '112px' }, { h: 'Visit', fn: x => x.d.name }, { h: 'Status', fn: x => x.d.status || '', w: '64px', m: true }], 'No appointments or visits found.'), visits.length + '') +
@@ -2742,6 +2741,21 @@ function renderMeds() {
   const orders = all.filter(x => x.r.resourceType === 'MedicationRequest'), stmts = all.filter(x => x.r.resourceType === 'MedicationStatement');
   return '<div class="lbl">Outpatient Medications <small>(prescriptions / orders from external records: ' + orders.length + ')</small></div><div class="box sunken">' + listView('medo', cols, orders, { sub: x => x.d.comments }) + '</div>' +
     '<div class="lbl">Non-VA / Reported Medications <small>(medication lists and statements: ' + stmts.length + ')</small></div><div class="box sunken">' + listView('meds', cols, stmts) + '</div>';
+}
+
+/* ---------------- Orders and Surgery tabs ----------------
+   The tabs exist and list anything the importer files under these kinds. Routing imported items to them (for example ServiceRequest
+   resources to 'order', surgical procedures and operative reports to 'surgery') is not implemented yet; until then such records are kept
+   under Ext Data. To route an item, give it the kind below in the engine's classification. */
+const PENDING_TABS = {
+  orders: { kinds: ['order'], title: 'Orders', cols: [{ h: 'Order', f: 'name', wrap: true }, { h: 'Status', f: 'status' }] },
+  surgery: { kinds: ['surgery'], title: 'Surgery', cols: [{ h: 'Procedure / Report', f: 'name', wrap: true }, { h: 'Status', f: 'status' }] },
+};
+function renderPending(which) {
+  const t = PENDING_TABS[which]; const rows = items(t.kinds).sort(byDateDesc);
+  const src = { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) };
+  return '<div class="lbl">' + t.title + ' <small>(' + rows.length + ')</small></div><div class="box sunken">' +
+    listView('pend_' + which, [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }].concat(t.cols, [src]), rows, { empty: 'No ' + t.title.toLowerCase() + ' have been identified in the imported records yet. Importing records into this tab is still to be built; records the importer could not place are kept under Ext Data.' }) + '</div>';
 }
 
 /* ---------------- notes-style tabs ---------------- */

@@ -23,7 +23,7 @@ python3 -m http.server 8000
 
 | Area | Summary |
 |---|---|
-| Viewer | CPRS-style tabs: Cover Sheet, Problems, Meds, Notes, Consults, D/C Summ, Labs, Reports, and Ext Data for content that could not be mapped. Patient banner, Postings, detailed display of every item with its source references. |
+| Viewer | CPRS-style tabs: Cover Sheet, Problems, Meds, Orders, Notes, Consults, Surgery, D/C Summ, Labs, Function, Reports, and Ext Data for content that could not be mapped. Patient banner, Postings, detailed display of every item with its source references. |
 | Import | FHIR R4 (JSON, Bundle, NDJSON), HL7 C-CDA R2.1, HL7 v2 ORU, PDF printouts with a text layer, plain-text reports (VA Blue Button), HTML exports, and ZIP files of any of these. |
 | Structure | Each vital sign, lab result, problem, medication, allergy, immunization, procedure, visit and document is its own FHIR resource. Lab results carry date/time, value, units, low and high limits, abnormal flag, specimen, performing lab and comments. |
 | Source references | Every item records file name, page(s) and location (line, HL7 segment, CDA section/entry or Bundle entry), plus the extraction method. Identical items found in several files are merged and keep all their sources. |
