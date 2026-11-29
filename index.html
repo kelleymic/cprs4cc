@@ -74,7 +74,8 @@ table.lv { border-collapse: collapse; width: 100%; font: 11px var(--ui); }
 table.lv th { position: sticky; top: 0; background: var(--face); text-align: left; font-weight: normal; padding: 2px 5px; border: 1px solid; border-color: var(--hilite) var(--shadow) var(--shadow) var(--hilite); white-space: nowrap; cursor: default; z-index: 1; }
 table.lv th.sortable { cursor: pointer; }
 table.lv td { padding: 1px 5px; white-space: nowrap; vertical-align: top; }
-table.lv td.gs { border-top: 2px solid var(--shadow); }
+table.lv td.gs { border-top: 1px solid var(--shadow); }
+table.lv td.ss { border-top: 3px solid var(--shadow); }
 table.lv td.wrap { white-space: normal; min-width: 180px; }
 table.lv tr.row { cursor: default; }
 table.lv tr.row:hover td { background: #eef3ff; }
@@ -2576,20 +2577,131 @@ function problemKeys(d) {
   const w = probWords(d.name); if (w) keys.push('t:' + w);
   return keys;
 }
-/** Group problem resources. Returns Map(resource -> { id, label, size }); the label is the most common name in the group (ties: the name with the most words, so "Type 2 diabetes mellitus" beats "DM2", then alphabetical). */
+/* ---------------- body systems ----------------
+   Systems follow the ICD-10 chapters, with neoplasms under "Oncology" and the external-cause chapter joined to injury. Z codes (and the ICD-9 V codes) sit under the system they relate to;
+   a Z code with no related system (general exams, social factors) is Unclassified. A problem with no ICD code is placed from its name only when the name clearly points to one system. */
+const BODY_SYSTEMS = [['infectious', 'Infectious and parasitic diseases'], ['oncology', 'Oncology (neoplasms)'], ['blood', 'Blood and immune system'], ['endocrine', 'Endocrine, nutritional and metabolic'], ['mental', 'Mental, behavioral and neurodevelopmental'],
+  ['nervous', 'Nervous system'], ['eye', 'Eye and adnexa'], ['ear', 'Ear and mastoid'], ['circulatory', 'Circulatory system'], ['respiratory', 'Respiratory system'], ['digestive', 'Digestive system'], ['skin', 'Skin and subcutaneous tissue'],
+  ['musculoskeletal', 'Musculoskeletal and connective tissue'], ['genitourinary', 'Genitourinary system'], ['pregnancy', 'Pregnancy, childbirth and the puerperium'], ['perinatal', 'Perinatal conditions'], ['congenital', 'Congenital anomalies'],
+  ['symptoms', 'Symptoms, signs and abnormal findings'], ['injury', 'Injury, poisoning and external causes'], ['unclassified', 'Unclassified']];
+const SYS_LABEL = new Map(BODY_SYSTEMS), SYS_ORDER = new Map(BODY_SYSTEMS.map(([k], i) => [k, i]));
+const Z_SYSTEMS = [                                                    // [prefix of a Z code without the dot, system]; the longest matching prefix wins
+  ['Z85', 'oncology'], ['Z86.0', 'oncology'], ['Z12', 'oncology'], ['Z08', 'oncology'], ['Z15.0', 'oncology'], ['Z17', 'oncology'], ['Z19', 'oncology'], ['Z80', 'oncology'], ['Z51.0', 'oncology'], ['Z51.1', 'oncology'], ['Z92.2', 'oncology'], ['Z92.3', 'oncology'], ['Z90.1', 'oncology'], ['Z40.0', 'oncology'],
+  ['Z20', 'infectious'], ['Z21', 'infectious'], ['Z22', 'infectious'], ['Z23', 'infectious'], ['Z24', 'infectious'], ['Z25', 'infectious'], ['Z28', 'infectious'], ['Z11', 'infectious'], ['Z16', 'infectious'], ['Z86.1', 'infectious'],
+  ['Z86.2', 'blood'], ['Z88', 'blood'], ['Z91.0', 'blood'], ['Z79.6', 'blood'], ['Z94.8', 'blood'], ['Z83.2', 'blood'],
+  ['Z79.4', 'endocrine'], ['Z79.84', 'endocrine'], ['Z79.85', 'endocrine'], ['Z68', 'endocrine'], ['Z71.3', 'endocrine'], ['Z72.4', 'endocrine'], ['Z13.1', 'endocrine'], ['Z13.2', 'endocrine'], ['Z83.3', 'endocrine'], ['Z86.3', 'endocrine'], ['Z98.84', 'endocrine'],
+  ['Z86.5', 'mental'], ['Z87.891', 'mental'], ['Z72.0', 'mental'], ['Z72.1', 'mental'], ['Z71.4', 'mental'], ['Z71.5', 'mental'], ['Z71.6', 'mental'], ['Z13.3', 'mental'], ['Z91.5', 'mental'], ['Z81', 'mental'],
+  ['Z86.6', 'nervous'], ['Z82.0', 'nervous'],
+  ['Z96.1', 'eye'], ['Z97.3', 'eye'], ['Z46.0', 'eye'], ['Z01.0', 'eye'], ['Z83.5', 'eye'],
+  ['Z96.2', 'ear'], ['Z97.4', 'ear'], ['Z01.1', 'ear'],
+  ['Z95', 'circulatory'], ['Z86.7', 'circulatory'], ['Z79.01', 'circulatory'], ['Z79.02', 'circulatory'], ['Z79.82', 'circulatory'], ['Z82.4', 'circulatory'], ['Z13.6', 'circulatory'], ['Z45.0', 'circulatory'], ['Z98.6', 'circulatory'], ['Z94.1', 'circulatory'],
+  ['Z87.0', 'respiratory'], ['Z99.81', 'respiratory'], ['Z99.1', 'respiratory'], ['Z93.0', 'respiratory'], ['Z82.5', 'respiratory'], ['Z94.2', 'respiratory'],
+  ['Z87.1', 'digestive'], ['Z93.1', 'digestive'], ['Z93.2', 'digestive'], ['Z93.3', 'digestive'], ['Z93.4', 'digestive'], ['Z90.3', 'digestive'], ['Z90.4', 'digestive'], ['Z94.4', 'digestive'], ['Z94.82', 'digestive'], ['Z83.7', 'digestive'],
+  ['Z87.2', 'skin'],
+  ['Z87.3', 'musculoskeletal'], ['Z89', 'musculoskeletal'], ['Z96.6', 'musculoskeletal'], ['Z98.1', 'musculoskeletal'], ['Z47', 'musculoskeletal'],
+  ['Z87.4', 'genitourinary'], ['Z99.2', 'genitourinary'], ['Z94.0', 'genitourinary'], ['Z90.5', 'genitourinary'], ['Z90.6', 'genitourinary'], ['Z90.7', 'genitourinary'], ['Z93.5', 'genitourinary'], ['Z30', 'genitourinary'], ['Z31', 'genitourinary'], ['Z79.3', 'genitourinary'], ['Z01.4', 'genitourinary'],
+  ['Z32', 'pregnancy'], ['Z33', 'pregnancy'], ['Z34', 'pregnancy'], ['Z35', 'pregnancy'], ['Z36', 'pregnancy'], ['Z37', 'pregnancy'], ['Z39', 'pregnancy'], ['Z3A', 'pregnancy'], ['Z87.5', 'pregnancy'],
+  ['Z38', 'perinatal'], ['Z87.7', 'congenital'], ['Z82.7', 'congenital'], ['Z87.81', 'injury'], ['Z87.82', 'injury'],
+].map(([p, s]) => [p.replace('.', ''), s]).sort((a, b) => b[0].length - a[0].length);
+const V9_SYSTEMS = [['V10', 'oncology'], ['V08', 'infectious'], ['V1582', 'mental'], ['V5867', 'endocrine'], ['V5861', 'circulatory'], ['V450', 'circulatory'], ['V436', 'musculoskeletal']];
+/** Body system key for one ICD code (ICD-10-CM / ICD-10 or ICD-9-CM / ICD-9), or null when the code relates to no system. */
+function icdSystem(label, code) {
+  const c = String(code || '').toUpperCase().replace(/[.\s]/g, ''); if (!c) return null;
+  if (label === 'ICD-10-CM' || label === 'ICD-10') {
+    const L = c[0], n = parseInt(c.slice(1, 3), 10);
+    switch (L) {
+      case 'A': case 'B': return 'infectious'; case 'C': return 'oncology'; case 'D': return n <= 49 ? 'oncology' : 'blood'; case 'E': return 'endocrine'; case 'F': return 'mental'; case 'G': return 'nervous';
+      case 'H': return n <= 59 ? 'eye' : 'ear'; case 'I': return 'circulatory'; case 'J': return 'respiratory'; case 'K': return 'digestive'; case 'L': return 'skin'; case 'M': return 'musculoskeletal'; case 'N': return 'genitourinary';
+      case 'O': return 'pregnancy'; case 'P': return 'perinatal'; case 'Q': return 'congenital'; case 'R': return 'symptoms'; case 'S': case 'T': case 'V': case 'W': case 'X': case 'Y': return 'injury';
+      case 'U': return /^U(07|09)/.test(c) ? 'infectious' : null;
+      case 'Z': { const m = Z_SYSTEMS.find(([p]) => c.startsWith(p)); return m ? m[1] : null; }
+    } return null;
+  }
+  if (label === 'ICD-9-CM' || label === 'ICD-9') {
+    if (c[0] === 'E') return 'injury'; if (c[0] === 'V') { const m = V9_SYSTEMS.find(([p]) => c.startsWith(p)); return m ? m[1] : null; }
+    const n = parseInt(c.slice(0, 3), 10); if (!(n > 0)) return null;
+    return n <= 139 ? 'infectious' : n <= 239 ? 'oncology' : n === 279 ? 'blood' : n <= 278 ? 'endocrine' : n <= 289 ? 'blood' : n <= 319 ? 'mental' : n <= 359 ? 'nervous' : n <= 379 ? 'eye' : n <= 389 ? 'ear' : n <= 459 ? 'circulatory' : n <= 519 ? 'respiratory'
+      : n <= 579 ? 'digestive' : n <= 629 ? 'genitourinary' : n <= 679 ? 'pregnancy' : n <= 709 ? 'skin' : n <= 739 ? 'musculoskeletal' : n <= 759 ? 'congenital' : n <= 779 ? 'perinatal' : n <= 799 ? 'symptoms' : 'injury';
+  }
+  return null;
+}
+const NAME_SYSTEMS = [                                                 // high-precision words only; a name that points to two systems is not placed
+  ['infectious', /\b(hiv|aids|tubercul\w*|hepatitis [abc]|covid|sars-?cov|influenza|sepsis|septic|herpes|syphilis|chlamydia|gonorrh\w*|malaria|lyme|mrsa|candidiasis|c\.? ?diff\w*|clostridi\w+ difficile|infectious|mononucleosis|shingles|zoster)\b/i],
+  ['oncology', /\b(cancer|carcinoma|malignan\w*|neoplasm\w*|lymphoma|leuk[a]?emia|melanoma|sarcoma|tumou?r|metasta\w*|myeloma|adenoma)\b/i],
+  ['blood', /\b(an[a]?emia|thrombocytop\w*|neutrop\w*|hemophilia|sickle|immunodeficien\w*|coagulopathy|lymphopenia|leuk?openia|pancytopenia)\b/i],
+  ['endocrine', /\b(diabet\w*|prediabet\w*|thyroid\w*|hypothyroid\w*|hyperthyroid\w*|hyperlipid\w*|hypercholesterol\w*|dyslipid\w*|hypertriglycerid\w*|obes\w*|overweight|malnutrition|vitamin [bd]\d* deficiency|hyperkal\w*|hypokal\w*|hyponatr\w*|hypernatr\w*|dehydration|metabolic syndrome|hyperglyc\w*|hypoglyc\w*|cushing|addison|dm ?[12]|type [12] dm|t[12]dm|iddm|niddm|hld)\b/i],
+  ['mental', /\b(tobacco|smok(es|er|ers|ing)|alcohol (drinking|use|abuse|dependence)|depress\w*|anxiety|bipolar|schizophren\w*|ptsd|post-?traumatic stress|adhd|attention deficit|autis\w*|dementia|substance (use|abuse)|alcohol (use|abuse|dependence)|opioid use|tobacco use|nicotine dependence|panic|obsessive|eating disorder|anorexia nervosa|bulimia|psychosis)\b/i],
+  ['nervous', /\b(epilep\w*|seizure\w*|migraine\w*|parkinson\w*|alzheimer\w*|multiple sclerosis|neuralgia|restless legs|cerebral palsy|encephalopath\w*|meningitis|sleep apn[o]?ea|carpal tunnel)\b/i],
+  ['eye', /\b(glaucoma|cataract\w*|macular degeneration|conjunctivitis|myopia|astigmatism|presbyopia|blepharitis|uveitis|blindness)\b/i],
+  ['ear', /\b(otitis|hearing loss|tinnitus|cerumen|deafness|mastoiditis)\b/i],
+  ['circulatory', /\b(htn|chf|cad|afib|dvt|hypertension|hypertensive|heart failure|atrial fibrillation|myocardial infarction|coronary|angina|cardiomyopathy|arrhythmia|stroke|cerebrovascular|thrombosis|embol\w*|varicose|peripheral (arterial|vascular) disease|aneurysm|atherosclerosis|hypotension|deep vein|aortic stenosis|mitral)\b/i],
+  ['respiratory', /\b(airway disease|asthma|copd|chronic obstructive pulmonary|bronchitis|bronchiolitis|pneumonia|emphysema|sinusitis|rhinitis|pharyngitis|tonsillitis|laryngitis|croup|respiratory failure|pulmonary fibrosis|bronchiectasis|pleural effusion|pneumothorax|upper respiratory)\b/i],
+  ['digestive', /\b(gerd|gastroesophageal|gastritis|peptic ulcer|duodenal ulcer|gastric ulcer|crohn\w*|ulcerative colitis|colitis|irritable bowel|diverticul\w*|constipation|cholelithiasis|gallstone\w*|cholecystitis|pancreatitis|cirrhosis|fatty liver|nafld|hepatic steatosis|hernia|appendicitis|celiac|dyspepsia|gingivitis|gingival|periodont\w*|dental caries)\b/i],
+  ['skin', /\b(eczema|dermatitis|psoriasis|acne|urticaria|rosacea|cellulitis|pressure (ulcer|injury)|alopecia|pruritus)\b/i],
+  ['musculoskeletal', /\b(arthritis|osteoarthritis|rheumatoid|osteoporosis|gout|(low )?back pain|neck pain|fibromyalgia|scoliosis|tendin\w*|bursitis|lupus|sciatica|spinal stenosis|herniated disc|plantar fasciitis)\b/i],
+  ['genitourinary', /\b(kidney|renal|nephropath\w*|nephritis|nephrotic|ckd|urinary tract infection|uti|cystitis|incontinence|prostat\w*|bph|erectile|menopaus\w*|endometriosis|dysmenorrh[o]?ea|vaginitis|nephrolithiasis|urolithiasis|pyelonephritis|infertility|hydronephrosis)\b/i],
+  ['pregnancy', /\b(pregnan\w*|gestation\w*|pre-?eclampsia|postpartum|prenatal|miscarriage)\b/i],
+  ['perinatal', /\b(neonatal|newborn|prematurity|preterm infant)\b/i],
+  ['congenital', /\b(congenital|down syndrome|cleft (lip|palate)|spina bifida)\b/i],
+  ['symptoms', /\b(chest pain|abdominal pain|dizziness|fatigue|nausea|vomiting|fever|cough|headache|syncope|edema|weight loss|shortness of breath|dyspn[o]?ea|palpitations?|malaise|loss of appetite)\b/i],
+  ['injury', /\b(fracture\w*|sprain\w*|laceration\w*|contusion\w*|concussion\w*|dislocation\w*|burns?|wound|poisoning|overdose|injury|bite)\b/i],
+];
+/** System guessed from a problem name, or null when the name does not clearly point to one system. Pregnancy and cancer words win over organ words ("gestational diabetes", "lung cancer"). */
+function nameSystem(name) {
+  const t = String(name || ''); const hit = NAME_SYSTEMS.filter(([, re]) => re.test(t)).map(([k]) => k);
+  if (hit.includes('pregnancy')) return 'pregnancy'; if (hit.includes('oncology')) return 'oncology';
+  if (/\bosteopor\w*|\bpathologic\w* fracture/i.test(t)) return 'musculoskeletal';
+  return hit.length === 1 ? hit[0] : null;
+}
+/** Body system of one problem description: from its first ICD code that maps to a system, else from its name when that is clear, else Unclassified. */
+function problemSystem(d) {
+  for (const c of d.codes || []) { if (!/^ICD/.test(c.label)) continue; const k = icdSystem(c.label, c.code); if (k) return { key: k, how: 'icd' }; }
+  const k = nameSystem(d.name); return k ? { key: k, how: 'name' } : { key: 'unclassified', how: 'none' };
+}
+
+/** Group problem resources. Returns Map(resource -> { id, label, size, system, systemLabel, how, code, codeSort }).
+    label: the most common name in the group (ties: the name with the most words, so "Type 2 diabetes mellitus" beats "DM2", then alphabetical).
+    system: the body system of the group, by majority of its members' ICD codes, else from the member names when clear, else Unclassified (how: 'icd' | 'name' | 'none').
+    code: the group's lead ICD code (lowest ICD-10-CM / ICD-10 code, else lowest ICD-9); codeSort orders ICD-10 groups, then ICD-9 only groups, then groups without an ICD code. */
 function problemGroups(problems) {
   const ds = problems.map(r => describe(r)); const parent = problems.map((_, i) => i);
   const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   const seen = new Map();
   ds.forEach((d, i) => { for (const k of problemKeys(d)) { if (seen.has(k)) { const a = find(i), b = find(seen.get(k)); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); } else seen.set(k, i); } });
   const comps = new Map(); problems.forEach((_, i) => { const root = find(i); (comps.get(root) || comps.set(root, []).get(root)).push(i); });
-  const out = new Map();
+  const out = new Map(); const norm = c => String(c).toUpperCase().replace(/[.\s]/g, '');
   for (const [root, idx] of comps) {
     const tally = new Map(); for (const i of idx) { const n = (ds[i].name || '').trim() || 'Unnamed problem'; tally.set(n, (tally.get(n) || 0) + 1); }
     const label = [...tally.entries()].sort((a, b) => b[1] - a[1] || b[0].split(/\s+/).length - a[0].split(/\s+/).length || a[0].localeCompare(b[0]))[0][0];
-    for (const i of idx) out.set(problems[i], { id: 'g' + root, label, size: idx.length });
+    const votes = new Map(), nameVotes = new Map(); const icd10 = [], icd9 = [];
+    for (const i of idx) {
+      const ps = problemSystem(ds[i]); if (ps.how === 'icd') votes.set(ps.key, (votes.get(ps.key) || 0) + 1); else if (ps.how === 'name') nameVotes.set(ps.key, (nameVotes.get(ps.key) || 0) + 1);
+      for (const c of ds[i].codes || []) { if (c.label === 'ICD-10-CM' || c.label === 'ICD-10') icd10.push(c.code); else if (/^ICD-9/.test(c.label)) icd9.push(c.code); }
+    }
+    const best = m => [...m.entries()].sort((a, b) => b[1] - a[1] || SYS_ORDER.get(a[0]) - SYS_ORDER.get(b[0]))[0];
+    const sys = votes.size ? { key: best(votes)[0], how: 'icd' } : nameVotes.size ? { key: best(nameVotes)[0], how: 'name' } : { key: 'unclassified', how: 'none' };
+    const low = a => a.slice().sort((x, y) => norm(x) < norm(y) ? -1 : norm(x) > norm(y) ? 1 : 0)[0];
+    const code = icd10.length ? low(icd10) : icd9.length ? low(icd9) : '';
+    const codeSort = icd10.length ? '1' + norm(code) : icd9.length ? '2' + norm(code) : '9';
+    for (const i of idx) out.set(problems[i], { id: 'g' + root, label, size: idx.length, system: sys.key, systemLabel: SYS_LABEL.get(sys.key), how: sys.how, code, codeSort });
   }
   return out;
+}
+/** Order problem resources. mode: 'problem' (unified problem, then date), 'system' (body system, then unified problem, then date), 'icd' (lead ICD code, then date), 'date' (date, then unified problem). dir: 'desc' (newest first) or 'asc'.
+    Undated problems come last in every date order. Returns { rows, groups, startsGroup, startsSystem } where the start sets hold the first resource of each group / system in the order. */
+function sortProblems(problems, mode, dir) {
+  const groups = problemGroups(problems); const ds = new Map(problems.map(r => [r, describe(r)])); const mult = dir === 'asc' ? 1 : -1;
+  const key = r => String(ds.get(r).date || '').slice(0, 19), g = r => groups.get(r);
+  const dateCmp = (a, b) => { const x = key(a), y = key(b); if (!x || !y) return (!x) - (!y); return (x < y ? -1 : x > y ? 1 : 0) * mult; };
+  const text = (a, b) => String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }), idCmp = (a, b) => g(a).id < g(b).id ? -1 : g(a).id > g(b).id ? 1 : 0;
+  const groupCmp = (a, b) => text(g(a).label, g(b).label) || idCmp(a, b), nameCmp = (a, b) => text(ds.get(a).name || '', ds.get(b).name || '');
+  const sysCmp = (a, b) => SYS_ORDER.get(g(a).system) - SYS_ORDER.get(g(b).system);
+  const cmp = { problem: (a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b), date: (a, b) => dateCmp(a, b) || groupCmp(a, b) || nameCmp(a, b),
+    system: (a, b) => sysCmp(a, b) || groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b), icd: (a, b) => (g(a).codeSort < g(b).codeSort ? -1 : g(a).codeSort > g(b).codeSort ? 1 : 0) || groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b) }[mode] || null;
+  const rows = problems.slice().sort(cmp || ((a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b)));
+  const startsGroup = new Set(), startsSystem = new Set();
+  if (mode !== 'date') rows.forEach((r, i) => { if (!i || g(rows[i - 1]).id !== g(r).id) startsGroup.add(r); if (mode === 'system' && (!i || g(rows[i - 1]).system !== g(r).system)) startsSystem.add(r); });
+  return { rows, groups, startsGroup, startsSystem };
 }
 
 /* ---------------- orders ---------------- */
@@ -2818,7 +2930,7 @@ function labPanels(obs) {
   pages.sort((x, y) => kv(x.key) < kv(y.key) ? 1 : kv(x.key) > kv(y.key) ? -1 : 0);
   return pages;
 }
-root.CPRSEngine = { problemGroups, codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
+root.CPRSEngine = { BODY_SYSTEMS, icdSystem, nameSystem, sortProblems, problemGroups, codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
@@ -3023,30 +3135,32 @@ function vName(x) { const c = ((x.r.code || {}).coding || []).find(c => VABBR[c.
 function renderProblems() {
   const all = items('problem'); const v = ui.probView;
   const inView = x => v === 'both' || (v === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status));
-  const groups = E.problemGroups(all.map(x => x.r));                              // groups are made from every problem, so a problem keeps its unified name when the view changes
-  const grp = x => groups.get(x.r) || { id: x.r.id, label: x.d.name, size: 1 };
-  const sortBy = ui.probSort = ui.probSort || 'problem', mult = ui.probDir === 'asc' ? 1 : -1;
-  const dateCmp = (a, b) => { const x = sortKey(a.d.date), y = sortKey(b.d.date); if (!x || !y) return (!x - !y); return (x < y ? -1 : x > y ? 1 : 0) * mult; };      // undated problems last either way
-  const groupCmp = (a, b) => grp(a).label.localeCompare(grp(b).label, undefined, { sensitivity: 'base' }) || (grp(a).id < grp(b).id ? -1 : grp(a).id > grp(b).id ? 1 : 0);
-  const nameCmp = (a, b) => (a.d.name || '').localeCompare(b.d.name || '');
-  const rows = all.filter(inView).sort(sortBy === 'date' ? (a, b) => dateCmp(a, b) || groupCmp(a, b) || nameCmp(a, b) : (a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b));
-  const starts = new Set(); if (sortBy === 'problem') rows.forEach((x, i) => { if (!i || grp(rows[i - 1]).id !== grp(x).id) starts.add(x); });
-  const reset = () => { if (views.prob) views.prob.sort = null; };                  // a header click sorts one column on its own; choosing a sort order here goes back to the two-level order
+  const byRes = new Map(all.map(x => [x.r, x]));
+  const sortBy = ui.probSort = ui.probSort || 'problem';
+  const sorted = E.sortProblems(all.map(x => x.r), sortBy, ui.probDir === 'asc' ? 'asc' : 'desc');       // groups and systems are made from every problem, so a problem keeps them when the view changes
+  const grp = x => sorted.groups.get(x.r);
+  const rows = sorted.rows.map(r => byRes.get(r)).filter(inView);
+  const gStart = new Set(), sStart = new Set(); let lg = null, ls = null;                                   // first row of each group / system among the rows shown
+  rows.forEach(x => { const g = grp(x); if (sortBy !== 'date' && g.id !== lg) gStart.add(x); if (sortBy === 'system' && g.system !== ls) sStart.add(x); lg = g.id; ls = g.system; });
+  const nSys = {}; rows.forEach(x => { nSys[grp(x).system] = (nSys[grp(x).system] || 0) + 1; });
+  const reset = () => { if (views.prob) views.prob.sort = null; };                                         // a header click sorts one column on its own; choosing a sort order here goes back to the multi-level order
   on('[data-pv]', 'click', e => { ui.probView = e.currentTarget.dataset.pv; render(); });
   on('[data-ps]', 'click', e => { ui.probSort = e.currentTarget.dataset.ps; reset(); render(); });
   on('[data-pd]', 'click', e => { ui.probDir = e.currentTarget.dataset.pd; reset(); render(); });
   const opt = [['active', 'Active'], ['inactive', 'Inactive / Resolved'], ['both', 'Both active and inactive']];
   const li = (attr, k, cur, t, n) => '<li tabindex="0" ' + attr + '="' + k + '" class="' + (cur === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + (n == null ? '' : n) + '</span></li>';
+  const cls = x => (gStart.has(x) ? 'gs' : '') + (sStart.has(x) ? ' ss' : '');
   const cols = [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Problem (as recorded)', f: 'name', wrap: true },
-    { h: 'Unified Problem', html: x => esc(grp(x).label) + (starts.has(x) && grp(x).size > 1 ? ' <small style="color:var(--muted)">(' + grp(x).size + ' records)</small>' : ''), wrap: true, nosort: true },
+    { h: 'Unified Problem', html: x => esc(grp(x).label) + (gStart.has(x) ? ' <small style="color:var(--muted)">(' + (grp(x).size > 1 ? grp(x).size + ' records' : '1 record') + (sortBy === 'icd' && grp(x).code ? ', ' + esc(grp(x).code) : '') + ')</small>' : ''), wrap: true, nosort: true },
+    { h: 'Body System', html: x => (sStart.has(x) ? '<b>' + esc(grp(x).systemLabel) + '</b> <small style="color:var(--muted)">(' + nSys[grp(x).system] + ')</small>' : esc(grp(x).systemLabel)) + (grp(x).how === 'name' ? ' <small style="color:var(--muted)">(from name)</small>' : ''), wrap: true, nosort: true },
     { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date), nosort: true }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) },
     { h: 'Code Type', html: x => x.d.codes.map(c => esc(c.label)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].label : '' }, { h: 'Code', html: x => x.d.codes.map(c => esc(c.code)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].code : '' },
     { h: 'Endorsed / Recorded By', fn: x => x.d.provider || '', wrap: true }, { h: 'Institution', fn: x => x.d.institution || '', wrap: true },
-    { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }].map(c => Object.assign(c, { cls: x => starts.has(x) ? 'gs' : '' }));
-  return '<div class="split"><div class="left" style="flex-basis:210px"><div class="lbl">View options</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + opt.map(([k, t]) => li('data-pv', k, v, t, all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length)).join('') + '</ul></div>' +
-    '<div class="lbl">Sort by</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-ps', 'problem', sortBy, 'Unified problem, then date') + li('data-ps', 'date', sortBy, 'Date, then unified problem') + '</ul></div>' +
+    { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }].map(c => Object.assign(c, { cls }));
+  return '<div class="split"><div class="left" style="flex-basis:230px"><div class="lbl">View options</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + opt.map(([k, t]) => li('data-pv', k, v, t, all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length)).join('') + '</ul></div>' +
+    '<div class="lbl">Sort by</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-ps', 'problem', sortBy, 'Unified problem, then date') + li('data-ps', 'system', sortBy, 'Body system, then problem, then date') + li('data-ps', 'icd', sortBy, 'ICD code, then date') + li('data-ps', 'date', sortBy, 'Date, then unified problem') + '</ul></div>' +
     '<div class="lbl">Date order</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-pd', 'desc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Newest first') + li('data-pd', 'asc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Oldest first') + '</ul></div>' +
-    '<div class="plain">Similar problems share a code, an ICD category (for example E11.9 and E11.65), or the same words. They are grouped for sorting only; nothing is merged, so you can decide whether records are the same problem.</div></div>' +
+    '<div class="plain">Similar problems share a code, an ICD category (for example E11.9 and E11.65), or the same words. They are grouped for sorting only; nothing is merged, so you can decide whether records are the same problem.<br><br>Body systems follow the ICD-10 chapters, with neoplasms under Oncology. A problem with no ICD code is placed from its name only when the name clearly points to one system ("from name"); otherwise it is Unclassified, listed last.</div></div>' +
     '<div class="right"><div class="lbl">' + opt.find(o => o[0] === v)[1] + ' Problems <small>(' + rows.length + ') — double-click a row for detail and source</small></div><div class="box sunken">' +
     listView('prob', cols, rows) + '</div></div></div>';
 }

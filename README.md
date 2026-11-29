@@ -84,6 +84,7 @@ The tests are assertions, not printouts:
 | `functional.test.js` | ECOG / Karnofsky / Lansky / PPS scores and other functional findings from FHIR, C-CDA and printed text |
 | `panels-orders.test.js` | lab panel pages (CBC, CBC with differential, BMP, CMP, coagulation, lipid ...), order types, prescriber and verifying pharmacist |
 | `codes-providers.test.js` | code-type labels (ICD-10-CM first), degree / specialty / institution of signing, ordering and endorsing providers |
+| `problem-sorting.test.js` | ICD-10 chapters and Z codes, ICD-9 ranges, name-based body-system guess, unified-problem, body-system, ICD and date sort orders |
 | `claude.test.js` | the optional Claude extraction path with a scripted model (verification, fallback, no identifiers sent) |
 
 `tests/legacy/` keeps the earlier exploratory scripts (they print, they do not assert). `tests/mockgw.py` is a stand-in for an organization's Claude endpoint (Messages API format) used for browser testing.

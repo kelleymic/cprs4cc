@@ -72,7 +72,8 @@ table.lv { border-collapse: collapse; width: 100%; font: 11px var(--ui); }
 table.lv th { position: sticky; top: 0; background: var(--face); text-align: left; font-weight: normal; padding: 2px 5px; border: 1px solid; border-color: var(--hilite) var(--shadow) var(--shadow) var(--hilite); white-space: nowrap; cursor: default; z-index: 1; }
 table.lv th.sortable { cursor: pointer; }
 table.lv td { padding: 1px 5px; white-space: nowrap; vertical-align: top; }
-table.lv td.gs { border-top: 2px solid var(--shadow); }
+table.lv td.gs { border-top: 1px solid var(--shadow); }
+table.lv td.ss { border-top: 3px solid var(--shadow); }
 table.lv td.wrap { white-space: normal; min-width: 180px; }
 table.lv tr.row { cursor: default; }
 table.lv tr.row:hover td { background: #eef3ff; }
@@ -368,30 +369,32 @@ function vName(x) { const c = ((x.r.code || {}).coding || []).find(c => VABBR[c.
 function renderProblems() {
   const all = items('problem'); const v = ui.probView;
   const inView = x => v === 'both' || (v === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status));
-  const groups = E.problemGroups(all.map(x => x.r));                              // groups are made from every problem, so a problem keeps its unified name when the view changes
-  const grp = x => groups.get(x.r) || { id: x.r.id, label: x.d.name, size: 1 };
-  const sortBy = ui.probSort = ui.probSort || 'problem', mult = ui.probDir === 'asc' ? 1 : -1;
-  const dateCmp = (a, b) => { const x = sortKey(a.d.date), y = sortKey(b.d.date); if (!x || !y) return (!x - !y); return (x < y ? -1 : x > y ? 1 : 0) * mult; };      // undated problems last either way
-  const groupCmp = (a, b) => grp(a).label.localeCompare(grp(b).label, undefined, { sensitivity: 'base' }) || (grp(a).id < grp(b).id ? -1 : grp(a).id > grp(b).id ? 1 : 0);
-  const nameCmp = (a, b) => (a.d.name || '').localeCompare(b.d.name || '');
-  const rows = all.filter(inView).sort(sortBy === 'date' ? (a, b) => dateCmp(a, b) || groupCmp(a, b) || nameCmp(a, b) : (a, b) => groupCmp(a, b) || dateCmp(a, b) || nameCmp(a, b));
-  const starts = new Set(); if (sortBy === 'problem') rows.forEach((x, i) => { if (!i || grp(rows[i - 1]).id !== grp(x).id) starts.add(x); });
-  const reset = () => { if (views.prob) views.prob.sort = null; };                  // a header click sorts one column on its own; choosing a sort order here goes back to the two-level order
+  const byRes = new Map(all.map(x => [x.r, x]));
+  const sortBy = ui.probSort = ui.probSort || 'problem';
+  const sorted = E.sortProblems(all.map(x => x.r), sortBy, ui.probDir === 'asc' ? 'asc' : 'desc');       // groups and systems are made from every problem, so a problem keeps them when the view changes
+  const grp = x => sorted.groups.get(x.r);
+  const rows = sorted.rows.map(r => byRes.get(r)).filter(inView);
+  const gStart = new Set(), sStart = new Set(); let lg = null, ls = null;                                   // first row of each group / system among the rows shown
+  rows.forEach(x => { const g = grp(x); if (sortBy !== 'date' && g.id !== lg) gStart.add(x); if (sortBy === 'system' && g.system !== ls) sStart.add(x); lg = g.id; ls = g.system; });
+  const nSys = {}; rows.forEach(x => { nSys[grp(x).system] = (nSys[grp(x).system] || 0) + 1; });
+  const reset = () => { if (views.prob) views.prob.sort = null; };                                         // a header click sorts one column on its own; choosing a sort order here goes back to the multi-level order
   on('[data-pv]', 'click', e => { ui.probView = e.currentTarget.dataset.pv; render(); });
   on('[data-ps]', 'click', e => { ui.probSort = e.currentTarget.dataset.ps; reset(); render(); });
   on('[data-pd]', 'click', e => { ui.probDir = e.currentTarget.dataset.pd; reset(); render(); });
   const opt = [['active', 'Active'], ['inactive', 'Inactive / Resolved'], ['both', 'Both active and inactive']];
   const li = (attr, k, cur, t, n) => '<li tabindex="0" ' + attr + '="' + k + '" class="' + (cur === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + (n == null ? '' : n) + '</span></li>';
+  const cls = x => (gStart.has(x) ? 'gs' : '') + (sStart.has(x) ? ' ss' : '');
   const cols = [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Problem (as recorded)', f: 'name', wrap: true },
-    { h: 'Unified Problem', html: x => esc(grp(x).label) + (starts.has(x) && grp(x).size > 1 ? ' <small style="color:var(--muted)">(' + grp(x).size + ' records)</small>' : ''), wrap: true, nosort: true },
+    { h: 'Unified Problem', html: x => esc(grp(x).label) + (gStart.has(x) ? ' <small style="color:var(--muted)">(' + (grp(x).size > 1 ? grp(x).size + ' records' : '1 record') + (sortBy === 'icd' && grp(x).code ? ', ' + esc(grp(x).code) : '') + ')</small>' : ''), wrap: true, nosort: true },
+    { h: 'Body System', html: x => (sStart.has(x) ? '<b>' + esc(grp(x).systemLabel) + '</b> <small style="color:var(--muted)">(' + nSys[grp(x).system] + ')</small>' : esc(grp(x).systemLabel)) + (grp(x).how === 'name' ? ' <small style="color:var(--muted)">(from name)</small>' : ''), wrap: true, nosort: true },
     { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date), nosort: true }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) },
     { h: 'Code Type', html: x => x.d.codes.map(c => esc(c.label)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].label : '' }, { h: 'Code', html: x => x.d.codes.map(c => esc(c.code)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].code : '' },
     { h: 'Endorsed / Recorded By', fn: x => x.d.provider || '', wrap: true }, { h: 'Institution', fn: x => x.d.institution || '', wrap: true },
-    { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }].map(c => Object.assign(c, { cls: x => starts.has(x) ? 'gs' : '' }));
-  return '<div class="split"><div class="left" style="flex-basis:210px"><div class="lbl">View options</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + opt.map(([k, t]) => li('data-pv', k, v, t, all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length)).join('') + '</ul></div>' +
-    '<div class="lbl">Sort by</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-ps', 'problem', sortBy, 'Unified problem, then date') + li('data-ps', 'date', sortBy, 'Date, then unified problem') + '</ul></div>' +
+    { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }].map(c => Object.assign(c, { cls }));
+  return '<div class="split"><div class="left" style="flex-basis:230px"><div class="lbl">View options</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + opt.map(([k, t]) => li('data-pv', k, v, t, all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length)).join('') + '</ul></div>' +
+    '<div class="lbl">Sort by</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-ps', 'problem', sortBy, 'Unified problem, then date') + li('data-ps', 'system', sortBy, 'Body system, then problem, then date') + li('data-ps', 'icd', sortBy, 'ICD code, then date') + li('data-ps', 'date', sortBy, 'Date, then unified problem') + '</ul></div>' +
     '<div class="lbl">Date order</div><div class="box sunken" style="flex:0 0 auto"><ul class="list">' + li('data-pd', 'desc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Newest first') + li('data-pd', 'asc', ui.probDir === 'asc' ? 'asc' : 'desc', 'Oldest first') + '</ul></div>' +
-    '<div class="plain">Similar problems share a code, an ICD category (for example E11.9 and E11.65), or the same words. They are grouped for sorting only; nothing is merged, so you can decide whether records are the same problem.</div></div>' +
+    '<div class="plain">Similar problems share a code, an ICD category (for example E11.9 and E11.65), or the same words. They are grouped for sorting only; nothing is merged, so you can decide whether records are the same problem.<br><br>Body systems follow the ICD-10 chapters, with neoplasms under Oncology. A problem with no ICD code is placed from its name only when the name clearly points to one system ("from name"); otherwise it is Unclassified, listed last.</div></div>' +
     '<div class="right"><div class="lbl">' + opt.find(o => o[0] === v)[1] + ' Problems <small>(' + rows.length + ') — double-click a row for detail and source</small></div><div class="box sunken">' +
     listView('prob', cols, rows) + '</div></div></div>';
 }
