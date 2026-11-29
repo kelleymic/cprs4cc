@@ -458,7 +458,7 @@ function addUnstructured(text, file, loc, patientKey, report, opt) {
   if (d) { if (/T/.test(d)) r.date = d; else r.context = { period: { start: d } }; }
   return addResource(r, file, loc, patientKey, report);
 }
-function makeDoc({ title, date, author, custodian, body, loincCode, loincDisplay, kind }) {
+function makeDoc({ title, date, author, authorInfo, custodian, body, loincCode, loincDisplay, kind }) {
   const r = {
     resourceType: 'DocumentReference', status: 'current',
     type: loincCode ? { coding: [{ system: LOINC, code: loincCode, display: loincDisplay }], text: title } : { text: title },
@@ -467,7 +467,7 @@ function makeDoc({ title, date, author, custodian, body, loincCode, loincDisplay
     content: [{ attachment: { contentType: 'text/plain; charset=utf-8', data: utf8ToB64(body || ''), title } }],
   };
   if (date) { if (/T/.test(date)) r.date = date; else r.context = { period: { start: date } }; }
-  if (author) r.author = [{ display: author }];
+  if (author) r.author = [(authorInfo && authorInfo.name && provRef(r, authorInfo)) || { display: author }];
   if (custodian) r.custodian = { display: custodian };
   return r;
 }
@@ -781,6 +781,7 @@ function importCDA(text, file, report) {
   const tsHigh = el => { const h = el && kid(el, 'high'); return h && at(h, 'value') ? tsToFhir(at(h, 'value')) : null; };
   const xtype = el => el ? (el.getAttributeNS(XSI, 'type') || el.getAttribute('xsi:type') || '').replace(/^.*:/, '') : '';
   const personName = n => n ? [txt(kid(n, 'prefix')), ...kids(n, 'given').filter(g => at(g, 'qualifier') !== 'CL').map(txt), txt(kid(n, 'family')), txt(kid(n, 'suffix'))].filter(Boolean).join(' ') || txt(n) : '';
+  const authorOf = el => { const aa = path(el, 'author', 'assignedAuthor'); const name = aa && personName(path(aa, 'assignedPerson', 'name')); return name ? { name, specialty: at(kid(aa, 'code'), 'displayName') || '', org: txt(path(aa, 'representedOrganization', 'name')) || '' } : null; };      // author with specialty (author code) and institution
   const hasTpl = (el, roots) => kids(el, 'templateId').some(t => roots.includes(at(t, 'root')));
   const statusOf = el => at(kid(el, 'statusCode'), 'code').toLowerCase();
   const skipped = { nullified: 0, negatedMed: 0, planned: 0, none: 0 };
@@ -955,6 +956,7 @@ function importCDA(text, file, report) {
           if (!cs) cs = ab ? 'resolved' : actFlag === 'completed' ? 'resolved' : (actFlag === 'aborted' || actFlag === 'cancelled') ? 'inactive' : 'active';
           if (at(o, 'negationInd') === 'true') { r.verificationStatus = { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status', code: 'refuted' }] }; cs = 'inactive'; }
           r.clinicalStatus = { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-clinical', code: cs }] };
+          { const au = authorOf(o) || authorOf(el); if (au) r.asserter = provRef(r, au); }                       // the provider who documented / endorsed the problem
           add(r, i);
         });
         return;
@@ -987,13 +989,14 @@ function importCDA(text, file, report) {
           : { resourceType: 'MedicationStatement', status, medicationCodeableConcept: cc, effectivePeriod: start || end ? { start: start || undefined, end: end || undefined } : undefined };
         if (sig) { if (r.resourceType === 'MedicationRequest') r.dosageInstruction = [{ text: sig }]; else r.dosage = [{ text: sig }]; }
         if (r.resourceType === 'MedicationRequest') {                                                        // prescriber, and the supply act's quantity, refills and dispensing pharmacist
-          const prescriber = personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')); if (prescriber) r.requester = { display: prescriber };
+          const au = authorOf(el); if (au) r.requester = provRef(r, au);
           const sup = all(el, 'supply').find(x => x !== el);
           if (sup) {
             const dr = {}; const qn = kid(sup, 'quantity'); if (qn && at(qn, 'value')) dr.quantity = { value: +at(qn, 'value'), unit: unitOf(qn) || undefined };
             const rep = kid(sup, 'repeatNumber'); const rv = rep && (at(rep, 'value') || at(rep, 'low')); if (rv && /^\d+$/.test(rv)) dr.numberOfRepeatsAllowed = Math.max(0, +rv - (mood === 'INT' || mood === 'RQO' ? 1 : 0));
-            const ph = personName(path(sup, 'performer', 'assignedEntity', 'assignedPerson', 'name')) || personName(path(sup, 'author', 'assignedAuthor', 'assignedPerson', 'name'));
-            if (ph) dr.performer = { display: ph }; if (Object.keys(dr).length) r.dispenseRequest = dr;
+            const pe = path(sup, 'performer', 'assignedEntity'); const phn = pe && personName(path(pe, 'assignedPerson', 'name'));
+            const ph = phn ? { name: phn, specialty: at(kid(pe, 'code'), 'displayName') || '', org: txt(path(pe, 'representedOrganization', 'name')) || '' } : authorOf(sup);
+            if (ph) dr.performer = provRef(r, ph); if (Object.keys(dr).length) r.dispenseRequest = dr;
           }
         }
         add(r, i); return;
@@ -1070,7 +1073,7 @@ function importCDA(text, file, report) {
       if (type === 'notes' || hasTpl(el, [T.NOTE_ACT])) {
         const nc = code(kid(el, 'code')) || {};
         let body = tx(kid(el, 'text')); if (!body && entries.length === 1) body = narrative(sec);
-        const r = makeDoc({ title: nc.text || stitle, date: ts(kid(el, 'effectiveTime')), author: personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')), custodian, body });
+        const r = makeDoc({ title: nc.text || stitle, date: ts(kid(el, 'effectiveTime')), author: personName(path(el, 'author', 'assignedAuthor', 'assignedPerson', 'name')), authorInfo: authorOf(el), custodian, body });
         add(r, i); return;
       }
     };
@@ -1089,7 +1092,7 @@ function importCDA(text, file, report) {
   if (isNoteDoc) {
     const kind = docKind({ resourceType: 'DocumentReference', type: docCode, description: docTitle });
     const body = [docTitle.toUpperCase(), 'Date: ' + (docDate || 'unknown') + (author ? '    Author: ' + author : '') + (custodian ? '    Facility: ' + custodian : ''), ''].concat(noteParts.join('\n\n')).join('\n');
-    const r = makeDoc({ title: docTitle, date: docDate, author, custodian, body, loincCode: docLoinc, loincDisplay: docCode.text });
+    const r = makeDoc({ title: docTitle, date: docDate, author, authorInfo: authorOf(root), custodian, body, loincCode: docLoinc, loincDisplay: docCode.text });
     if (kind === 'unstructured') return;
     addResource(r, file, { locator: 'ClinicalDocument (whole document narrative)' }, pKey, report);
   }
@@ -2088,6 +2091,80 @@ function ingestClaude(results, ctx) {
 
 /* ================= describe / export ================= */
 const v = qText;
+/* ---------------- code systems ---------------- */
+const CODE_SYSTEM_LABELS = [            // [pattern on the system URI / OID / short name, label, display rank]: ICD-10-CM first, other ICD next, then SNOMED CT, then the rest
+  [/icd-?10-?cm|icd10cm|cms\.gov.*icd-?10|113883\.6\.90\b|^i10c$/i, 'ICD-10-CM', 0], [/icd-?10-?pcs|113883\.6\.4\b/i, 'ICD-10-PCS', 3], [/icd-?10-?ca/i, 'ICD-10-CA', 1], [/icd-?10|icd10|113883\.6\.3\b|^i10$/i, 'ICD-10', 1],
+  [/icd-?9|icd9|113883\.6\.103\b|^i9c?$/i, 'ICD-9-CM', 1], [/113883\.6\.(2|42)\b/, 'ICD-9', 1], [/snomed|snomedct|\bsct\b|113883\.6\.96\b/i, 'SNOMED CT', 2], [/loinc|113883\.6\.1\b/i, 'LOINC', 3], [/\bcpt\b|ama-assn|113883\.6\.12\b/i, 'CPT', 3],
+  [/rxnorm|113883\.6\.88\b/i, 'RxNorm', 3], [/hcpcs|113883\.6\.285\b/i, 'HCPCS', 3], [/\bcvx\b|113883\.12\.292\b/i, 'CVX', 3], [/ncithesaurus|nci\.nih|113883\.3\.26\.1\.1\b/i, 'NCI Thesaurus', 3], [/\bndc\b/i, 'NDC', 3],
+];
+function codeSystemLabel(system) {
+  const s = String(system || '').trim(); if (!s) return { label: 'Unspecified', rank: 4 };
+  for (const [re, label, rank] of CODE_SYSTEM_LABELS) if (re.test(s)) return { label, rank };
+  return { label: s.replace(/^urn:oid:/, 'OID ').replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '').split('/').pop() || 'Other', rank: 5 };
+}
+/** Every coding of a CodeableConcept as {system, label, code, display}, ICD-10-CM first, then other ICD, then SNOMED CT, then the rest (source order kept within a group). */
+function codesOf(cc) {
+  return ((cc && cc.coding) || []).filter(c => c && c.code).map((c, i) => { const l = codeSystemLabel(c.system); return { system: c.system, label: l.label, code: c.code, display: c.display || '', rank: l.rank, i }; })
+    .sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ i, rank, ...rest }) => rest);
+}
+
+/* ---------------- providers: degree, specialty, institution ----------------
+   A person (signer, orderer, endorser) is shown as "Name, MD - Specialty - Institution" when the source gives those parts. They come from a FHIR Practitioner /
+   PractitionerRole (contained or in the bundle), a C-CDA author (name suffix, author code, representedOrganization), or a degree written after the name in text. */
+const DEGREES = ['MD', 'DO', 'MBBS', 'DPM', 'DDS', 'DMD', 'OD', 'DC', 'NP', 'FNP', 'FNP-C', 'FNP-BC', 'ANP', 'ANP-BC', 'ACNP', 'AGNP', 'PNP', 'CNP', 'APRN', 'DNP', 'PA', 'PA-C', 'RN', 'BSN', 'MSN', 'PharmD', 'RPh', 'PhD', 'PsyD', 'LCSW', 'LMFT', 'LPC', 'CRNA', 'CNM', 'CNS', 'DPT', 'OTR', 'RD', 'RDN', 'DVM', 'MPH', 'MS', 'MBA'];
+const DEGREE_MAP = new Map(DEGREES.map(d => [d.toUpperCase(), d]));
+const asDegree = t => DEGREE_MAP.get(String(t || '').replace(/[.\s]/g, '').toUpperCase()) || null;
+/** "Amy Chen, MD", "CHEN,AMY M.D.", "Amy Chen MD PhD" -> { name: 'Amy Chen', degrees: ['MD'] }; a title such as "Dr." is left in the name. */
+function splitDegrees(str) {
+  let s = String(str || '').trim(); const out = [];
+  for (;;) { const m = s.match(/^(.*?\S)[,\s]+([A-Za-z][A-Za-z.\-]*)\s*$/); if (!m) break; const d = asDegree(m[2]); if (!d || !m[1].replace(/[,\s]/g, '')) break; out.unshift(d); s = m[1].replace(/[,\s]+$/, ''); }
+  const m2 = s.match(/^(.*?\S)[,\s]+((?:[A-Za-z]\.){2,})\s*$/); if (m2 && asDegree(m2[2])) { out.unshift(asDegree(m2[2])); s = m2[1].replace(/[,\s]+$/, ''); }      // "Amy Chen, M.D."
+  const pm = s.match(/^([A-Za-z\-]+)\s+(\S.*\s\S.*|\S.*,.*)$/);                            // a degree written before the name ("MD David Greenberg"): upper case only, and not the ambiguous MS / DC / OD / RD
+  if (pm && /^(MD|DO|NP|FNP|APRN|DNP|PA-C|RN|PhD|PharmD|CRNA)$/.test(pm[1])) { out.unshift(asDegree(pm[1])); s = pm[2]; }
+  return { name: s, degrees: out };
+}
+const nameWithDegrees = (name, degrees) => degrees && degrees.length ? name + (/,/.test(name) ? ' ' : ', ') + degrees.join(', ') : name;
+let PROV_IDX = null, PROV_N = -1;
+function provIdx() {                                                       // Practitioner / PractitionerRole / Organization resources by id, and roles by practitioner
+  if (PROV_IDX && PROV_N === state.resources.length) return PROV_IDX; PROV_N = state.resources.length; PROV_IDX = { byId: new Map(), roles: new Map() };
+  for (const x of state.resources) if (x.id && ['Practitioner', 'PractitionerRole', 'Organization'].includes(x.resourceType)) PROV_IDX.byId.set(x.id, x);
+  for (const x of PROV_IDX.byId.values()) if (x.resourceType === 'PractitionerRole' && x.practitioner && x.practitioner.reference) { const k = String(x.practitioner.reference).split(/[/:]/).pop(); (PROV_IDX.roles.get(k) || PROV_IDX.roles.set(k, []).get(k)).push(x); }
+  return PROV_IDX;
+}
+function resolveProv(host, reference) {
+  if (!reference) return null; if (reference[0] === '#') return ((host && host.contained) || []).find(c => '#' + c.id === reference) || null;
+  return provIdx().byId.get(String(reference).split(/[/:]/).pop()) || null;
+}
+/** Details of the person a Reference points to: { name, degree, specialty, org } (degree is a comma-joined string), or null when there is no reference. */
+function readProvider(host, ref, orgFallback) {
+  if (!ref || (!ref.display && !ref.reference)) return null;
+  let prac = null, role = null; const tgt = resolveProv(host, ref.reference);
+  if (tgt && tgt.resourceType === 'PractitionerRole') { role = tgt; prac = resolveProv(host, (tgt.practitioner || {}).reference); } else if (tgt && tgt.resourceType === 'Practitioner') prac = tgt;
+  if (prac && !role) role = (provIdx().roles.get(prac.id) || [])[0] || null;
+  const sp = splitDegrees(ref.display || (prac && humanName(prac.name)) || ''); const degrees = sp.degrees.slice();
+  const add = t => { const d = asDegree(t); if (d && !degrees.includes(d)) degrees.push(d); };
+  if (prac) { orderedNames(prac.name).forEach(n => (n.suffix || []).forEach(add)); (prac.qualification || []).forEach(q => { add(codeText(q.code)); ((q.code || {}).coding || []).forEach(c => { add(c.code); add(c.display); }); }); }
+  const specialty = role && (role.specialty || []).map(codeText).filter(Boolean)[0] || '';
+  let org = role && role.organization ? (role.organization.display || nameOfRes(resolveProv(host, role.organization.reference) || {})) : '';
+  return { name: sp.name, degree: degrees.join(', '), specialty, org: org || orgFallback || '' };
+}
+const providerName = p => p ? nameWithDegrees(p.name, p.degree ? p.degree.split(', ') : []) : '';
+/** "Amy Chen, MD - Cardiology - Mayo Clinic": only the parts that are known. */
+const providerText = p => p ? [providerName(p), p.specialty, p.org].filter(Boolean).join(' - ') : '';
+/** Attach a person to a resource as a Reference with display text "Name, MD" and, when a specialty or institution is known, a contained Practitioner + PractitionerRole. */
+function provRef(host, info) {
+  const sp = splitDegrees(info.name || ''); const degrees = sp.degrees.slice(); (info.degree ? String(info.degree).split(/,\s*/) : []).forEach(t => { const d = asDegree(t); if (d && !degrees.includes(d)) degrees.push(d); });
+  if (!sp.name) return null; const ref = { display: nameWithDegrees(sp.name, degrees) };
+  if (info.specialty || info.org || degrees.length) {
+    const n = (host.contained || []).filter(c => c.resourceType === 'Practitioner').length + 1; const pid = 'prov' + n; host.contained = host.contained || [];
+    host.contained.push({ resourceType: 'Practitioner', id: pid, name: [{ text: sp.name, suffix: degrees.length ? degrees : undefined }], qualification: degrees.length ? degrees.map(d => ({ code: { text: d } })) : undefined });
+    if (info.specialty || info.org) { host.contained.push({ resourceType: 'PractitionerRole', id: pid + 'r', practitioner: { reference: '#' + pid }, organization: info.org ? { display: info.org } : undefined, specialty: info.specialty ? [{ text: info.specialty }] : undefined }); ref.reference = '#' + pid + 'r'; }
+    else ref.reference = '#' + pid;
+  }
+  return ref;
+}
+const sourceSystems = r => [...new Set(sources(r).map(s => s.system).filter(Boolean))].join('; ');      // the institution(s) a record was imported from
+
 /* ---------------- orders ---------------- */
 const ORDER_TYPES = ['Medication', 'Laboratory', 'Imaging', 'Consult', 'Procedure', 'Diet / Nursing', 'Other'];
 function orderTypeOf(r) {
@@ -2120,7 +2197,14 @@ function describe(r) {
       if (k === 'func') { const fi = funcInfo(r); if (fi) { d.scale = fi.scale; d.score = fi.score; d.meaning = fi.meaning; d.name = FUNC_SCALES[fi.scale].name; } }
       break;
     }
-    case 'Condition': d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate || (r.onsetPeriod || {}).start; d.status = ((r.verificationStatus || {}).coding || [{}])[0].code === 'refuted' ? 'refuted' : ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.end = r.abatementDateTime; d.code = ((r.code.coding || [])[0] || {}); break;
+    case 'Condition': {
+      d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate || (r.onsetPeriod || {}).start; d.status = ((r.verificationStatus || {}).coding || [{}])[0].code === 'refuted' ? 'refuted' : ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.end = r.abatementDateTime;
+      const cs = codesOf(r.code); d.codes = cs; d.codesText = cs.map(c => c.label + ' ' + c.code).join('; ');      // all codes, ICD-10-CM / other ICD first
+      d.code = cs.length ? ((r.code.coding || []).find(c => c.code === cs[0].code && c.system === cs[0].system) || {}) : ((r.code.coding || [])[0] || {});
+      const pi = readProvider(r, r.asserter || r.recorder, ''); d.providerInfo = pi; d.provider = providerText(pi); d.providerRole = r.asserter ? 'asserted' : r.recorder ? 'recorded' : '';
+      d.institution = (pi && pi.org) || sourceSystems(r);
+      break;
+    }
     case 'AllergyIntolerance': d.name = codeText(r.code); d.date = r.onsetDateTime || r.recordedDate; d.reaction = (r.reaction || []).flatMap(x => (x.manifestation || []).map(codeText)).join(', '); d.severity = (r.reaction || []).map(x => x.severity).filter(Boolean).join(', ') || r.criticality || ''; d.status = ((r.clinicalStatus || {}).coding || [{}])[0].code || ''; d.category = (r.category || []).join(', '); break;
     case 'MedicationRequest': case 'MedicationStatement': {
       d.name = medName(r); d.date = r.authoredOn || (r.effectivePeriod || {}).start || r.effectiveDateTime || r.dateAsserted; d.end = (r.effectivePeriod || {}).end; d.status = r.status;
@@ -2130,17 +2214,18 @@ function describe(r) {
         d.orderType = 'Medication'; d.rx = ((r.identifier || []).find(i => /rx/i.test(codeText(i.type) || i.system || '')) || (r.identifier || [])[0] || {}).value || '';
         d.quantity = q ? [q.value, q.unit || q.code].filter(x => x != null && x !== '').join(' ') : ''; d.refills = dr.numberOfRepeatsAllowed != null ? String(dr.numberOfRepeatsAllowed) : '';
         d.days = dr.expectedSupplyDuration ? [dr.expectedSupplyDuration.value, dr.expectedSupplyDuration.unit || 'days'].join(' ') : '';
-        d.prescriber = (r.requester || {}).display || ''; d.reason = (r.reasonCode || []).map(codeText).join(', ');
+        d.prescriber = (r.requester || {}).display || ''; d.reason = (r.reasonCode || []).map(codeText).join(', '); d.prescriberInfo = readProvider(r, r.requester, sourceSystems(r)); d.prescriberText = providerText(d.prescriberInfo);
         const dsp = dispensesFor(r); const fin = dsp.flatMap(x => (x.performer || []).map(p => ({ p, fn: ((p.function || {}).coding || [{}])[0].code || '' })));
         const chk = fin.find(x => /finalcheck|check|verif/i.test(x.fn)) || fin.find(x => /pharm/i.test(x.fn + ' ' + codeText(x.p.function || {}))) || fin[0];
         d.verifier = chk && chk.p.actor ? (chk.p.actor.display || '') : ((dr.performer || {}).display || '');
+        d.verifierInfo = chk && chk.p.actor ? readProvider(dsp.find(x => (x.performer || []).includes(chk.p)), chk.p.actor, '') : readProvider(r, dr.performer, ''); d.verifierText = providerText(d.verifierInfo);
         const last = dsp.map(x => x.whenHandedOver || x.whenPrepared).filter(Boolean).sort().pop(); if (last) d.lastFilled = last;
       }
       break;
     }
     case 'ServiceRequest': {
       d.name = codeText(r.code) || (r.orderDetail || []).map(codeText).join(', ') || 'Order'; d.date = r.authoredOn || r.occurrenceDateTime || (r.occurrencePeriod || {}).start; d.status = r.status; d.orderType = orderTypeOf(r);
-      d.prescriber = (r.requester || {}).display || ''; d.verifier = ''; d.priority = r.priority && r.priority !== 'routine' ? r.priority : '';
+      d.prescriber = (r.requester || {}).display || ''; d.prescriberInfo = readProvider(r, r.requester, sourceSystems(r)); d.prescriberText = providerText(d.prescriberInfo); d.verifier = ''; d.priority = r.priority && r.priority !== 'routine' ? r.priority : '';
       d.performer = (Array.isArray(r.performer) ? r.performer : r.performer ? [r.performer] : []).map(p => p.display || '').filter(Boolean).join('; ');
       d.reason = (r.reasonCode || []).map(codeText).join(', '); d.comments = (r.note || []).map(n => n.text).join(' / '); d.code = ((r.code && r.code.coding || [])[0] || {});
       d.sig = (r.orderDetail || []).map(codeText).filter(Boolean).join(', ');
@@ -2153,6 +2238,8 @@ function describe(r) {
     case 'DocumentReference': case 'DiagnosticReport':
       d.name = r.description || codeText(r.type) || codeText(r.code) || 'Document'; d.date = r.date || ((r.context || {}).period || {}).start || r.effectiveDateTime || (r.effectivePeriod || {}).start || r.issued;
       d.author = (r.author || r.performer || r.resultsInterpreter || []).map(a => a.display || a.reference).join('; '); d.custodian = (r.custodian || {}).display || '';
+      { const a0 = (Array.isArray(r.author) ? r.author : r.author ? [r.author] : [])[0] || (r.performer || [])[0] || (r.resultsInterpreter || [])[0];
+        d.authorInfo = readProvider(r, a0, d.custodian || sourceSystems(r)); d.authorText = providerText(d.authorInfo); }
       d.status = r.status; break;
     default: d.name = codeText(r.code) || codeText(r.type) || r.resourceType; d.date = r.date || r.created || r.recorded || r.authoredOn || (r.period || r.billablePeriod || {}).start;
   }
@@ -2304,5 +2391,5 @@ function labPanels(obs) {
   pages.sort((x, y) => kv(x.key) < kv(y.key) ? 1 : kv(x.key) > kv(y.key) ? -1 : 0);
   return pages;
 }
-root.CPRSEngine = { ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
+root.CPRSEngine = { codeSystemLabel, codesOf, splitDegrees, readProvider, providerText, providerName, provRef, ORDER_TYPES, labPanels, reportPanel, funcScales: FUNC_SCALES, funcInfo, prepareClaudeImport, runClaudeImport, isClaudeEligible, deidentify, buildPrompt, restoreTokens, makeBatches, addPatient, LAB_CAT, lookupLab, _pdfToLines: pdfToLines, deps, state, importFile, exportBundle, exportNDJSON, exportCSV, sources, docText, describe, codeText, medName, meta, kindOf, clear, setMerge: b => { MERGE = !!b; }, EXT_SRC, findDate, CS_LOCAL };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

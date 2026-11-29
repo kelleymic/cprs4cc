@@ -236,13 +236,19 @@ function sourcesHtml(r) {
   return '<table class="lv"><thead><tr><th>Source file</th><th>Page(s)</th><th>Location in source</th><th>Format</th><th>Extraction</th><th>System</th><th>Imported</th></tr></thead><tbody>' +
     s.map(x => '<tr><td>' + esc(x.file) + '</td><td>' + esc(x.pages || '—') + '</td><td class="wrap">' + esc(x.locator || '') + '</td><td>' + esc(x.format) + '</td><td>' + esc(x.method || 'structured import') + '</td><td>' + esc(x.system || '') + '</td><td>' + esc(fmtDT(x.importedAt)) + '</td></tr>').join('') + '</tbody></table>';
 }
+function providerLines(p, noOrg) {                                              // name with degree, then specialty and institution, when the source gives them
+  if (!p) return ''; const n = E.providerName(p); return [esc(n), p.specialty && 'Specialty: ' + esc(p.specialty), p.org && !noOrg && 'Institution: ' + esc(p.org)].filter(Boolean).join('<br>');
+}
 function detail(r) {
   const d = E.describe(r); const k = d.kind;
   const code = d.code && d.code.code ? (d.code.system || '').replace(/^https?:\/\//, '') + ' ' + d.code.code : '';
   let pairs;
   if (r.resourceType === 'Observation') pairs = [['Test / measurement', d.name], ['Code', code], ['Date/time collected', fmtVista(d.date)], ['Reported', d.issued ? fmtVista(d.issued) : ''], ['Result', d.value], ['Units', d.unit], ['Lower limit of normal', d.low], ['Upper limit of normal', d.high], ['Reference range (as printed)', d.range], ['Abnormal flag', d.flag], ['Specimen / sample type', d.specimen], ['Performing lab', d.performer], ['Comments', d.comments], ['Status', d.status], ['Category', k]];
-  else if (['note', 'consult', 'dcsumm', 'radiology', 'pathology', 'unstructured'].includes(k)) pairs = [['Title', d.name], ['Date/time', fmtVista(d.date) || 'not available'], ['Author', d.author], ['Source facility', d.custodian], ['Status', d.status], ['Class', k]];
-  else pairs = Object.entries(d).filter(([a, b]) => !['type', 'kind', 'code'].includes(a) && typeof b !== 'object').map(([a, b]) => [a.replace(/^\w/, c => c.toUpperCase()), /date|end/.test(a) ? fmtVista(b) : b]).concat(code ? [['Code', code]] : []);
+  else if (r.resourceType === 'Condition') pairs = [['Problem', d.name], ['Status', d.status], ['Onset / recorded', fmtVista(d.date)], ['Resolved', fmtVista(d.end)],
+    ['Codes (ICD first)', d.codes.map(c => '<b>' + esc(c.label) + '</b> ' + esc(c.code) + (c.display ? ' <small>' + esc(c.display) + '</small>' : '')).join('<br>'), true],
+    [d.providerRole === 'recorded' ? 'Recorded by' : 'Endorsed by', providerLines(d.providerInfo, true), true], ['Institution', d.institution]];
+  else if (['note', 'consult', 'dcsumm', 'radiology', 'pathology', 'unstructured'].includes(k)) pairs = [['Title', d.name], ['Date/time', fmtVista(d.date) || 'not available'], ['Author', providerLines(d.authorInfo) || esc(d.author), true], ['Source facility', d.custodian], ['Status', d.status], ['Class', k]];
+  else pairs = Object.entries(d).filter(([a, b]) => !['type', 'kind', 'code', 'codesText', 'prescriberText', 'verifierText', 'authorText'].includes(a) && typeof b !== 'object').map(([a, b]) => [a.replace(/^\w/, c => c.toUpperCase()), /date|end/.test(a) ? fmtVista(b) : b]).concat(code ? [['Code', code]] : []);
   const text = ['note', 'consult', 'dcsumm', 'radiology', 'pathology', 'unstructured'].includes(k) ? '<fieldset><legend>Text</legend><pre class="note sunken" style="max-height:240px;overflow:auto">' + esc(E.docText(r)) + '</pre></fieldset>' : '';
   const json = JSON.stringify(Object.assign({ resourceType: r.resourceType, id: r.id }, r), null, 2);
   dialog('Detailed Display — ' + r.resourceType, '<fieldset><legend>Data element</legend>' + kvHtml(pairs) + '</fieldset>' + text +
@@ -365,7 +371,9 @@ function renderProblems() {
   const opt = [['active', 'Active'], ['inactive', 'Inactive / Resolved'], ['both', 'Both active and inactive']];
   return '<div class="split"><div class="left" style="flex-basis:200px"><div class="lbl">View options</div><div class="box sunken"><ul class="list">' + opt.map(([k, t]) => '<li tabindex="0" data-pv="' + k + '" class="' + (v === k ? 'sel' : '') + '"><span>' + t + '</span><span>' + all.filter(x => k === 'both' || (k === 'active' ? !/resolved|inactive/.test(x.d.status) : /resolved|inactive/.test(x.d.status))).length + '</span></li>').join('') + '</ul></div></div>' +
     '<div class="right"><div class="lbl">' + opt.find(o => o[0] === v)[1] + ' Problems <small>(' + rows.length + ') — double-click a row for detail and source</small></div><div class="box sunken">' +
-    listView('prob', [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Description', f: 'name', wrap: true }, { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) }, { h: 'Code', fn: x => x.d.code && x.d.code.code ? x.d.code.code : '' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], rows) + '</div></div></div>';
+    listView('prob', [{ h: 'Status', fn: x => x.d.status === 'active' ? 'A' : x.d.status ? x.d.status[0].toUpperCase() : '' }, { h: 'Description', f: 'name', wrap: true }, { h: 'Onset / Recorded', fn: x => fmtDT(x.d.date, true), key: x => sortKey(x.d.date) }, { h: 'Resolved', fn: x => fmtDT(x.d.end, true) }, { h: 'Code Type', html: x => x.d.codes.map(c => esc(c.label)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].label : '' }, { h: 'Code', html: x => x.d.codes.map(c => esc(c.code)).join('<br>'), key: x => x.d.codes.length ? x.d.codes[0].code : '' },
+      { h: 'Endorsed / Recorded By', fn: x => x.d.provider || '', wrap: true }, { h: 'Institution', fn: x => x.d.institution || '', wrap: true },
+      { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], rows) + '</div></div></div>';
 }
 const MED_EXPIRED = /^(completed|stopped|cancelled|expired|entered-in-error|not-taken|discontinued|inactive)$/;
 const medExpired = x => MED_EXPIRED.test(x.d.status || '') || !!(x.d.end && Date.parse(x.d.end) < Date.now() && x.r.resourceType === 'MedicationRequest' && x.d.status !== 'active');
@@ -389,7 +397,7 @@ function renderOrders() {                                                    // 
   on('[data-ot]', 'click', e => { ui.ordType = e.currentTarget.dataset.ot; render(); });
   const left = '<div class="left" style="flex-basis:190px"><div class="lbl">Order types</div><div class="box sunken"><ul class="list">' +
     [['all', 'All Orders', all.length]].concat(types.map(t => [t, t, all.filter(x => x.d.orderType === t).length])).map(([k, t, n]) => '<li tabindex="0" data-ot="' + esc(k) + '" class="' + (sel === k ? 'sel' : '') + '"><span>' + esc(t) + '</span><span>' + n + '</span></li>').join('') + '</ul></div></div>';
-  const colsFor = t => [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }, { h: 'Order', f: 'name', wrap: true }, { h: 'Status', f: 'status' }, { h: 'Ordered By', fn: x => x.d.prescriber || '', wrap: true }].concat(t === 'Medication' ? [{ h: 'Verified By (Pharmacist)', fn: x => x.d.verifier || '', wrap: true }] : [], [{ h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }]);
+  const colsFor = t => [{ h: 'Date', fn: x => fmtDT(x.d.date), key: x => sortKey(x.d.date) }, { h: 'Order', f: 'name', wrap: true }, { h: 'Status', f: 'status' }, { h: 'Ordered By', fn: x => x.d.prescriberText || x.d.prescriber || '', wrap: true }].concat(t === 'Medication' ? [{ h: 'Verified By (Pharmacist)', fn: x => x.d.verifierText || x.d.verifier || '', wrap: true }] : [], [{ h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }]);
   const sub = x => [x.d.sig, x.d.quantity && 'Qty ' + x.d.quantity, x.d.refills !== '' && x.d.refills != null && x.r.resourceType === 'MedicationRequest' ? 'Refills ' + x.d.refills : '', x.d.priority && 'Priority: ' + x.d.priority, x.d.reason && 'Reason: ' + x.d.reason, x.d.performer && 'To: ' + x.d.performer, x.d.comments].filter(Boolean).join('  |  ');
   const sections = (sel === 'all' ? types : [sel]).map(t => { const rows = all.filter(x => x.d.orderType === t);
     return '<div class="lbl">' + esc(t) + ' <small>(' + rows.length + ')</small></div><div class="box sunken" style="flex:0 0 auto">' + listView('ord_' + t, colsFor(t), rows, { sub }) + '</div>'; }).join('');
@@ -422,13 +430,13 @@ function renderDocs(which) {
   on('#docq', 'input', e => { ui.docFilter = e.target.value; const pos = e.target.selectionStart; render(); const s = $('#docq'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } });
   on('#docdetail', 'click', () => cur && detail(cur.r));
   return '<div class="split"><div class="left" style="flex-basis:360px"><div class="toolbar"><b>' + label + '</b> <small>(' + docs.length + ')</small><input type="search" id="docq" placeholder="Search text" value="' + esc(ui.docFilter) + '" aria-label="Search note text"></div><div class="box sunken">' +
-    listView(key, [{ h: 'Date', fn: x => fmtDT(x.d.date, false), key: x => sortKey(x.d.date) }, { h: 'Title', f: 'name' }, { h: 'Author', f: 'author' }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], docs, { rerender: true, empty: q ? 'No documents match.' : 'No documents found.' }) +
+    listView(key, [{ h: 'Date', fn: x => fmtDT(x.d.date, false), key: x => sortKey(x.d.date) }, { h: 'Title', f: 'name' }, { h: 'Author', fn: x => x.d.authorInfo ? E.providerName(x.d.authorInfo) : x.d.author, wrap: true }, { h: 'Source', html: x => '<span class="src">' + esc(srcLabel(x.r)) + '</span>', key: x => srcLabel(x.r) }], docs, { rerender: true, empty: q ? 'No documents match.' : 'No documents found.' }) +
     '</div></div><div class="right">' + docView(cur) + '</div></div>';
 }
 function docView(cur) {
   if (!cur) return '<div class="box sunken"><div class="empty">Select a document.</div></div>';
   const s = E.sources(cur.r);
-  return '<div class="notehdr raised"><span><b>' + esc(cur.d.name) + '</b></span><span>' + esc(fmtVista(cur.d.date) || 'Date not available') + '</span><span>' + esc(cur.d.author || 'Author not stated') + '</span>' + (cur.d.custodian ? '<span>' + esc(cur.d.custodian) + '</span>' : '') +
+  return '<div class="notehdr raised"><span><b>' + esc(cur.d.name) + '</b></span><span>' + esc(fmtVista(cur.d.date) || 'Date not available') + '</span><span>' + esc(cur.d.authorText || cur.d.author || 'Author not stated') + '</span>' + (cur.d.custodian ? '<span>' + esc(cur.d.custodian) + '</span>' : '') +
     '<span class="src">Source: ' + esc(s.map(x => x.file + (x.pages ? ' p.' + x.pages : '') + (x.locator ? ' (' + x.locator + ')' : '')).join('; ')) + '</span><button id="docdetail" style="margin-left:auto">Details…</button></div>' +
     '<div class="box sunken"><pre class="note">' + esc(E.docText(cur.r)) + '</pre></div>';
 }
